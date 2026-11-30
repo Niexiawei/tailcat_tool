@@ -271,15 +271,17 @@ view.OnUnmount(func() { vm.unmountedConsole(device, mode) })
 
 **关闭不在渲染线程上做**：`dropConsoleKey` 把 `closeConsole(host)` 丢给 goroutine，因为关一个终端等于杀它背后的 `adb shell`，Windows 上是一次 `taskkill /T /F`（实测约 0.8 秒）。第一版在 `OnUnmount` 里同步关，于是"离开终端页签"和"从设备页跳到别的页面"都会卡一下。`CloseConsoles` 反过来必须等：退出应用时同步关完再退，否则 adb shell 会变成孤儿进程。`TestLeavingTheTerminalTabDoesNotWaitForItsProcess`、`TestQuittingTheAppWaitsForTheConsoles`、`TestSwitchingConsoleTabsKeepsEachSide`、`TestSwitchingConsoleTabsDropsNothingOnUnmount`、`TestLeavingTheTerminalTabClosesBothConsoles` 各钉一半。
 
-### 5.6 长命令与多行输入：为什么关掉设备端的行编辑
+### 5.6 长命令折行与命令历史：为什么关掉设备端的行编辑
 
 **症状。** 在「设备 Shell」里敲或粘一条比面板宽的命令，屏幕上只占一行、行首从单词中间开始，最右一列有个 `<`；`\` 续行的多行命令还会留下一段错位残影。提示符前的 `127|` / `130|` 也不是本应用画的——设备端 `/system/etc/mkshrc` 的 PS1 在上一命令退出码非 0 时会加 `<code>|`。
 
 **实测（用 ConPTY 起 `adb shell`，133 列，抓原始字节）：**
 
-1. **mksh 的行编辑器不折行，只横向滚动。** 一条 200 字符的命令被它用 `` + 回退符反复重画一个窗口，行尾打 `<`；把 PS1 换成固定的单行提示符也一样，所以不是提示符宽度算错、也不是我们的 VT。**这也是「为什么别的终端能换行」的原因**：FinalShell 那张图连的是 Debian 上的 bash，bash（readline）折行；mksh 不折。
+1. **mksh 的行编辑器不折行，只横向滚动。** 一条 200 字符的命令被它用 `\r` + 回退符反复重画一个窗口，行尾打 `<`；把 PS1 换成固定的单行提示符也一样，所以不是提示符宽度算错、也不是我们的 VT。**这也是「为什么别的终端能换行」的原因**：FinalShell 那张图连的是 Debian 上的 bash，bash（readline）折行；mksh 不折。
 2. 关掉行编辑（`sh +o emacs`）后，回显交给 tty：同一条命令按窗口宽度**折成多行**，没有 `<`。回退、`^C`、`$?` 提示符都正常。
 3. **必须给 adb `-t`（写两次以强制）**：`adb shell <命令>` 不带 `-t` 时 adb 不申请远端 PTY，那个 shell 是非交互的、没有提示符——**这就是「关掉行编辑」第一次得到一块空白终端的原因**。
+4. **行编辑器同时也带走了历史**：关掉之后 ↑/↓ 没有任何东西可翻。历史是 mksh 的行编辑器提供的，不是内核。
+5. **关掉编辑器后 tty 仍在 canonical 模式**：`^U`（VKILL）能清掉整行且**不留残影**（实测 `echo AB` + `^U` + `echo CD` + 回车：只有 `CD` 执行，屏幕上没有 `^U` 的痕迹），`\x7f` 退格照常。
 
 **做法：** 设备 Shell 用
 
@@ -287,13 +289,18 @@ view.OnUnmount(func() { vm.unmountedConsole(device, mode) })
 adb -s <serial> shell -t -t /system/bin/sh +o emacs
 ```
 
-启动（`internal/app/terminal.go` 的 `deviceShellPath` / `deviceShellFlags`），并用 `terminal.Options.OnKey`（`consoleLineEditorKeys`）吞掉行编辑器本该处理的键：方向键、Home/End、PageUp/PageDown、Delete、Tab（**不带修饰键时**才吞，`Shift+PageUp` 这类滚动回看仍然留给终端）。不吞的话它们会以 `^[[A` 的字面形式被当成命令执行（实测过）。
+启动（`internal/app/terminal.go` 的 `deviceShellPath`），折行由 tty 回显 + 终端自身换行完成。
 
-**代价：** 设备端没有历史、补全与行内光标；方向键什么也不做。提示行因此写明「长命令按窗口宽度换行（历史与补全在「工具设置」里开）」。
+**历史由控制台自己做**，所以折行与历史可以同时有（`consoleHost` 的 `shellHistory` / `keys` / `typed` / `walk`）：
 
-**这是一个开关**，两处都有、同一个真值（都读 `Manager.ConsoleSettings()`，页面不留草稿）：终端页控制台上方的「↑/↓ 历史」（`consoleHeader`，只在设备 Shell 页签出现），以及「工具设置 → 保留设备端的行编辑」。只放设置页时用户找不到、以为开关没生效——实际上 `configuration.json` 里连 `console` 键都没写出来过，就是没拨到。（`configuration.json` 的 `console.keepLineEditing`，默认关）。打开后设备 shell 用原样的 `adb shell` 启动：↑/↓ 历史、Tab 补全、行内光标都回来了，但同一条超宽命令又会被设备端左右滚动。**开关一拨就保存**（不再等页面上的「保存」按钮），`setKeepLineEditing` 还立刻关掉已打开的控制台（`dropEveryConsole`）并给一条 toast：控制台带着启动时的设置活着，不关掉的话这一拨看起来毫无作用，而「看起来没反应」正是用户报告的原话。实测（ConPTY 起 `adb shell`，发 `echo one` 再发 `[A`）：命令被重放，说明行编辑开着时历史确实可用。ADR 见 `docs/architecture.md`「终端长命令换行」。
+- **记什么**：`Enter` 时从网格读回「提示符之后的整行」。提示符在**这一行第一个键按下时**从网格抓一次（那时它还没被回显污染），所以命令里含 `$ ` 也不会切错；抓不到时（Enter 之后立刻粘贴）退回最后出现的 `$ ` / `# ` 切口（`promptTail`）。`terminal.Text()` 已经把软折行的行拼成一行，所以折成两屏的长命令也读得回来。
+- **↑/↓**：给终端发 `\x15`（清行）+ 那条历史命令，让 tty 把它打在提示符后面——用户还能继续编辑、回车执行。正在敲的那一行先存进 `draft`，翻回最新时还原。翻到两端再按不发任何字节。
+- **其它键**（左/右、Home/End、PageUp/PageDown、Delete、Tab）仍然吞掉：canonical 模式没有行内光标可言，Tab 也不会补全（会被当成字面制表符）。带修饰键的不吞，`Shift+PageUp` 这类滚动回看仍归终端。
+- **不越过全屏程序**：`vi` 之类占着屏幕时最后一行不是提示符，`typed()` 返回 false，方向键既不改行也不记录。
 
-**「ADB 命令」这一侧的历史由应用自己做。** 那个控制台不是真终端（`lineConsole`：每行一次 `adb shell <args>`，设备端没有 shell 会话），所以 ↑/↓ 由它自己解析 `[A` / `[B`：`history` 记住输入过的行（连续重复不记、上限 200），`cursor` 指向当前显示的那条，`len(history)` 表示用户正在打的那一行，走开前存进 `draft`、走回来再还原。回放要自己重画（`repaint`）：`` + `[K` 抹掉旧行，宽度超过一屏时按行数 `[NA` 上移、逐行清空（宽度取自 `terminal.Size()`，`lineConsole.cols`），否则短命令会留下长命令的尾巴。
+**代价（如实记）：** Tab 补全与行内左右移动光标没有；历史只记单行命令（`\` 续行的两半都不记）；当前行已经长到超过一屏时，`^U` 的清行会留下残影（tty 的擦除只发 `\b`，不挪行）。ADR 见 `docs/architecture.md`「终端长命令换行」。
+
+**「ADB 命令」这一侧的历史同样由应用自己做。** 那个控制台不是真终端（`lineConsole`：每行一次 `adb shell <args>`，设备端没有 shell 会话），所以 ↑/↓ 由它自己解析 `\x1b[A` / `\x1b[B`：`history` 记住输入过的行（连续重复不记、上限 200），`cursor` 指向当前显示的那条，`len(history)` 表示用户正在打的那一行，走开前存进 `draft`、走回来再还原。回放要自己重画（`repaint`）：`\r` + `\x1b[K` 抹掉旧行，宽度超过一屏时按行数 `\x1b[NA` 上移、逐行清空（宽度取自 `terminal.Size()`，`lineConsole.cols`），否则短命令会留下长命令的尾巴。
 
 ## 6. 提示与错误
 
