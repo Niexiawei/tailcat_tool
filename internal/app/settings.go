@@ -27,19 +27,6 @@ func (vm *ViewModel) settingsPage(c *ui.Context) {
 			field(c, "ADB（必需）", &vm.SettingsDraft.ADB, false)
 			field(c, "scrcpy（可选）", &vm.SettingsDraft.Scrcpy, false)
 
-			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				// The switch saves on the spot, and it is not a draft: the
-				// terminal page carries the same switch, and a draft would let
-				// the two disagree.
-				keep := vm.Manager.ConsoleSettings().KeepLineEditing
-				components.Switch(c, &keep, "保留设备端的行编辑")
-				if keep != vm.Manager.ConsoleSettings().KeepLineEditing {
-					vm.setKeepLineEditing(keep)
-				}
-				components.Text(c, "开启时：设备 shell 有命令历史（↑/↓）、补全与行内光标，但比窗口宽的命令会被它左右滚动。默认不开启：长命令按窗口宽度换行，没有历史与补全。").
-					FontSize(11).TextColor(theme.TextMuted)
-			})
-
 			// What each tool currently resolves to, computed from the draft so
 			// a corrected path is confirmed before it is saved.
 			ui.Column(c).FillWidth().Gap(6).Children(func() {

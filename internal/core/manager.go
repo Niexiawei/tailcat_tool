@@ -83,7 +83,6 @@ type Manager struct {
 	// a field, not the constant, so a test can serve its own copy.
 	defaultNodeListURL string
 	tools              ToolSettings
-	console            ConsoleSettings
 
 	generations map[uuid.UUID]uuid.UUID
 	runtimes    map[uuid.UUID]*runtimeState
@@ -220,7 +219,6 @@ func NewManager(opts ManagerOptions) *Manager {
 		profiles:            opts.Configuration.Profiles,
 		sessions:            map[uuid.UUID]Session{},
 		tools:               opts.Configuration.Tools,
-		console:             opts.Configuration.Console,
 		relayPresets:        opts.Configuration.RelayPresets,
 		relayHistory:        opts.Configuration.RelayHistory,
 		tempCredentials:     map[uuid.UUID]string{},

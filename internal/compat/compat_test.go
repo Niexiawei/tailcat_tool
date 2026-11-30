@@ -12,6 +12,7 @@ import (
 	"github.com/avast/apkparser"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
@@ -57,11 +58,15 @@ var (
 	_ = terminal.New
 	_ = terminal.View
 	// The device shell runs without its line editor, so the console takes the
-	// cursor keys before they reach it as escape sequences.
+	// cursor keys before they reach it as escape sequences, and it reads the
+	// grid to know what was entered — typing or pasting.
 	_ = func(o terminal.Options) func(ui.Modifiers, ui.Key) bool { return o.OnKey }
+	_ = func(o terminal.Options) func(transfer.Data) bool { return o.OnPaste }
+	_ = (*terminal.Terminal).Text
 	// The adb console repaints a recalled command, so it needs the width the
 	// terminal wrapped that line at.
 	_ = (*terminal.Terminal).Size
+	_ = (*terminal.Terminal).Send
 	_ = ui.NewRouter
 	_ = (*ui.Router).Push
 	_ = (*ui.Router).View
