@@ -267,6 +267,26 @@ view.OnUnmount(func() { vm.dropConsole(device) })
 
 **关闭不在渲染线程上做**：`dropConsole` 把 `closeConsole(host)` 丢给 goroutine，因为关一个终端等于杀它背后的 `adb shell`，Windows 上是一次 `taskkill /T /F`（实测约 0.8 秒）。第一版在 `OnUnmount` 里同步关，于是"离开终端页签"和"从设备页跳到别的页面"都会卡一下。`CloseConsoles` 反过来必须等：退出应用时同步关完再退，否则 adb shell 会变成孤儿进程。`TestLeavingTheTerminalTabDoesNotWaitForItsProcess` 与 `TestQuittingTheAppWaitsForTheConsoles` 各钉一半。
 
+### 5.6 长命令与多行输入：为什么关掉设备端的行编辑
+
+**症状。** 在「设备 Shell」里敲或粘一条比面板宽的命令，屏幕上只占一行、行首从单词中间开始，最右一列有个 `<`；`\` 续行的多行命令还会留下一段错位残影。提示符前的 `127|` / `130|` 也不是本应用画的——设备端 `/system/etc/mkshrc` 的 PS1 在上一命令退出码非 0 时会加 `<code>|`。
+
+**实测（用 ConPTY 起 `adb shell`，133 列，抓原始字节）：**
+
+1. **mksh 的行编辑器不折行，只横向滚动。** 一条 200 字符的命令被它用 `` + 回退符反复重画一个窗口，行尾打 `<`；把 PS1 换成固定的单行提示符也一样，所以不是提示符宽度算错、也不是我们的 VT。**这也是「为什么别的终端能换行」的原因**：FinalShell 那张图连的是 Debian 上的 bash，bash（readline）折行；mksh 不折。
+2. 关掉行编辑（`sh +o emacs`）后，回显交给 tty：同一条命令按窗口宽度**折成多行**，没有 `<`。回退、`^C`、`$?` 提示符都正常。
+3. **必须给 adb `-t`（写两次以强制）**：`adb shell <命令>` 不带 `-t` 时 adb 不申请远端 PTY，那个 shell 是非交互的、没有提示符——**这就是「关掉行编辑」第一次得到一块空白终端的原因**。
+
+**做法：** 设备 Shell 用
+
+```
+adb -s <serial> shell -t -t /system/bin/sh +o emacs
+```
+
+启动（`internal/app/terminal.go` 的 `deviceShellPath` / `deviceShellFlags`），并用 `terminal.Options.OnKey`（`consoleLineEditorKeys`）吞掉行编辑器本该处理的键：方向键、Home/End、PageUp/PageDown、Delete、Tab（**不带修饰键时**才吞，`Shift+PageUp` 这类滚动回看仍然留给终端）。不吞的话它们会以 `^[[A` 的字面形式被当成命令执行（实测过）。
+
+**代价：** 设备端没有历史、补全与行内光标；方向键什么也不做。提示行因此写明「长命令按窗口宽度换行（没有历史与补全）」。ADR 见 `docs/architecture.md`「终端长命令换行」。
+
 ## 6. 提示与错误
 
 ### 6.1 两级提示

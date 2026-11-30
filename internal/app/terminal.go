@@ -30,6 +30,19 @@ func consoleTheme() *terminal.Theme {
 // IdleConsoleText is what an idle console says; tests assert it.
 const IdleConsoleText = "设备未连接"
 
+// The device shell runs without its line editor. mksh's editor scrolls a line
+// wider than the screen sideways and marks the cut with "<" instead of wrapping
+// it (measured with a pseudo-terminal at 133 columns, with the default prompt and
+// with a simple one), and it garbles a command written over several lines. With
+// the editor off the tty echoes the line, so it wraps; the price is history,
+// completion and the cursor keys, which Options.OnKey swallows. adb needs -t,
+// twice so that it forces a remote terminal: without it the shell it is given
+// runs non-interactively and the console stays blank.
+const (
+	deviceShellPath  = "/system/bin/sh"
+	deviceShellFlags = "+o emacs"
+)
+
 // Console modes for the 终端 tab.
 const (
 	// ConsoleShell is an interactive `adb shell` on the device.
@@ -122,7 +135,7 @@ func (vm *ViewModel) consoleHint(session core.Session) string {
 		if vm.ConsoleTab == ConsoleADB {
 			return "已连接 " + session.Serial + " · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）"
 		}
-		return "已连接 " + session.Serial + " · 命令直接在该设备的 shell 中执行"
+		return "已连接 " + session.Serial + " · 命令直接在该设备的 shell 中执行 · 长命令按窗口宽度换行（没有历史与补全）"
 	}
 	return "设备未连接 · 可在此查看提示，输入的命令不会执行"
 }
@@ -134,8 +147,9 @@ func (vm *ViewModel) newConsole(profile core.Profile, session core.Session, key 
 	if connected && vm.ConsoleTab == ConsoleShell {
 		if adbPath := vm.Manager.Tools().FindToolPath(core.ToolADB, vm.Locate); adbPath != "" {
 			term, err := newTerminal(terminal.Options{
-				Command: []string{adbPath, "-s", session.Serial, "shell"},
+				Command: []string{adbPath, "-s", session.Serial, "shell", "-t", "-t", deviceShellPath, "+o", "emacs"},
 				Theme:   consoleTheme(),
+				OnKey:   consoleLineEditorKeys,
 			})
 			if err == nil {
 				return &consoleHost{term: term, key: key}, nil
@@ -359,4 +373,21 @@ func (s *lineConsole) Line() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return string(s.line)
+}
+
+// consoleLineEditorKeys swallows the keys a line editor would have handled. The
+// device shell runs without one (deviceShellFlags), so an arrow key would reach
+// it as the literal escape sequence and run "^[[A" as a command: better to do
+// nothing than to run that.
+func consoleLineEditorKeys(mods ui.Modifiers, key ui.Key) bool {
+	if mods != 0 {
+		// Shift+PageUp and the like are the terminal's own scrollback keys.
+		return false
+	}
+	switch key {
+	case ui.KeyUp, ui.KeyDown, ui.KeyLeft, ui.KeyRight, ui.KeyHome, ui.KeyEnd,
+		ui.KeyPageUp, ui.KeyPageDown, ui.KeyDelete, ui.KeyTab:
+		return true
+	}
+	return false
 }

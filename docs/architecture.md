@@ -484,6 +484,7 @@ go test ./internal/compat/    # 第三方 API 契约
 | 进程终止 | Windows 用 `taskkill /T /F`，非 Job Object | 极少数抗 taskkill 的进程会活到重启 |
 | 身份 | 进程内生成/读取，格式与 CLI 一致 | CLI 若改格式需转换器 |
 | 表单呈现 | `components.Dialog` 内联，而非独立 sheet | 对话框不能拖出窗口 |
+| 终端长命令换行 | 设备 Shell 以 `adb shell -t -t /system/bin/sh +o emacs` 启动（关掉 mksh 行编辑），让 tty 回显折行，方向键由 `OnKey` 吞掉；不改渲染层、不写设备文件 | 没有历史/补全/行内光标；实测 mksh 编辑器对超宽行只横向滚动，别无他法 |
 | 连接方式开关 | 两态按钮当 radio（未用 `components.Radio`） | 纯样式，可替换 |
 | 直连目标存放 | 配置文件中（非凭据库） | 若把设备 IP 当秘密则写在 0600 文件里 |
 | 历史库 | 独立 SQLite，配置/凭据/私钥不动 | 体积 +4 MB，多一个排障时要删的文件 |
