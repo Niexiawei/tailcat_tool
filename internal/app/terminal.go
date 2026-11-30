@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -149,12 +150,12 @@ func (h *consoleHost) exited() bool {
 func (vm *ViewModel) consoleHint(session core.Session) string {
 	if session.State == core.StateOnline && session.Serial != "" {
 		if vm.ConsoleTab == ConsoleADB {
-			return "已连接 " + session.Serial + " · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）"
+			return "已连接 " + session.Serial + " · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）· ↑/↓ 翻历史命令"
 		}
 		if vm.Manager.ConsoleSettings().KeepLineEditing {
 			return "已连接 " + session.Serial + " · 命令直接在该设备的 shell 中执行 · 长命令会被设备端左右滚动（工具设置里可改为换行）"
 		}
-		return "已连接 " + session.Serial + " · 命令直接在该设备的 shell 中执行 · 长命令按窗口宽度换行（没有历史与补全）"
+		return "已连接 " + session.Serial + " · 命令直接在该设备的 shell 中执行 · 长命令按窗口宽度换行（历史与补全在「工具设置」里开）"
 	}
 	return "设备未连接 · 可在此查看提示，输入的命令不会执行"
 }
@@ -191,6 +192,12 @@ func (vm *ViewModel) newConsole(profile core.Profile, session core.Session) (*co
 		term, err := newTerminal(terminal.Options{Conn: lines, Theme: consoleTheme()})
 		if err != nil {
 			return nil, err
+		}
+		// The console owns the line here, so it also owns the repaint: a
+		// recalled command must erase the line it replaces, whole width.
+		lines.cols = func() int {
+			cols, _ := term.Size()
+			return cols
 		}
 		return &consoleHost{term: term, lines: lines}, nil
 	}
@@ -332,9 +339,26 @@ type lineConsole struct {
 	banner string
 	onLine func(string)
 	closed bool
-	// esc and csi track a key's escape sequence so it is not echoed as text.
+	// esc and csi track a key's escape sequence so it is not echoed as text;
+	// intro is the byte that opened it ('[' or 'O') and seq its parameters,
+	// which together tell the arrows apart.
 	esc, csi bool
+	intro    byte
+	seq      []byte
+	// history is what was entered, oldest first, and cursor is the entry the
+	// line shows: len(history) is the line being typed, kept in draft while the
+	// arrows walk away from it.
+	history []string
+	cursor  int
+	draft   string
+	// cols reports the terminal's width, so a recalled line of two rows is
+	// erased whole. Nil means the 80 columns a terminal starts at.
+	cols func() int
 }
+
+// linePrompt is what the console prints before the line, in one place so a
+// repaint reproduces it.
+const linePrompt = "$ "
 
 // newLineConsole starts a console with its banner and prompt on screen.
 func newLineConsole(banner string, onLine func(string)) *lineConsole {
@@ -355,7 +379,7 @@ func (s *lineConsole) push(text string) {
 }
 
 // prompt prints the input prompt.
-func (s *lineConsole) prompt() { s.push("\r\n$ ") }
+func (s *lineConsole) prompt() { s.push("\r\n" + linePrompt) }
 
 // Read hands the queued output to the terminal.
 func (s *lineConsole) Read(p []byte) (int, error) {
@@ -379,13 +403,26 @@ func (s *lineConsole) Write(p []byte) (int, error) {
 		if s.csi {
 			if b >= 0x40 && b <= 0x7e {
 				s.csi = false
+				// Up and Down are the history, as they are in a shell: this
+				// console runs one adb command per line, so nothing else could
+				// give them back.
+				switch string([]byte{s.intro}) + string(s.seq) + string(b) {
+				case "[A", "OA":
+					s.recall(-1)
+				case "[B", "OB":
+					s.recall(1)
+				}
+				s.seq = s.seq[:0]
+			} else if b >= 0x20 {
+				s.seq = append(s.seq, b)
 			}
 			continue
 		}
 		if s.esc {
 			s.esc = false
 			if b == '[' || b == 'O' {
-				s.csi = true
+				s.csi, s.intro = true, b
+				s.seq = s.seq[:0]
 			}
 			continue
 		}
@@ -396,6 +433,7 @@ func (s *lineConsole) Write(p []byte) (int, error) {
 			s.mu.Lock()
 			line := string(s.line)
 			s.line = nil
+			s.rememberLocked(line)
 			s.mu.Unlock()
 			s.push("\r\n")
 			if s.onLine != nil {
@@ -419,6 +457,71 @@ func (s *lineConsole) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+// rememberLocked adds an entered line to the history: a repeat is not a new
+// entry, as in a shell.
+func (s *lineConsole) rememberLocked(line string) {
+	if line != "" && (len(s.history) == 0 || s.history[len(s.history)-1] != line) {
+		s.history = append(s.history, line)
+		if len(s.history) > 200 {
+			s.history = s.history[len(s.history)-200:]
+		}
+	}
+	s.cursor = len(s.history)
+	s.draft = ""
+}
+
+// recall walks the history by delta and repaints the line. Nothing happens past
+// either end, which keeps the oldest command from being pushed off.
+func (s *lineConsole) recall(delta int) {
+	s.mu.Lock()
+	next := s.cursor + delta
+	if next < 0 || next > len(s.history) {
+		s.mu.Unlock()
+		return
+	}
+	if s.cursor == len(s.history) {
+		s.draft = string(s.line)
+	}
+	s.cursor = next
+	if next == len(s.history) {
+		s.line = []byte(s.draft)
+	} else {
+		s.line = []byte(s.history[next])
+	}
+	text := string(s.line)
+	s.mu.Unlock()
+	s.repaint(text)
+}
+
+// repaint replaces the prompt line with the text, erasing every row it covers:
+// the console owns this line, so a recalled command must not leave the tail of
+// the one it replaced behind.
+func (s *lineConsole) repaint(text string) {
+	width := 80
+	if s.cols != nil {
+		if cols := s.cols(); cols > 1 {
+			width = cols
+		}
+	}
+	rows := (len(linePrompt) + len(text) + width - 1) / width
+	var b strings.Builder
+	b.WriteString("\r")
+	if rows > 1 {
+		fmt.Fprintf(&b, "\x1b[%dA", rows-1)
+	}
+	for i := range rows {
+		b.WriteString("\x1b[K")
+		if i < rows-1 {
+			b.WriteString("\r\n")
+		}
+	}
+	if rows > 1 {
+		fmt.Fprintf(&b, "\r\x1b[%dA", rows-1)
+	}
+	b.WriteString("\r" + linePrompt + text)
+	s.push(b.String())
 }
 
 // backspace drops the last byte, reporting whether anything was removed.

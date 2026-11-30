@@ -160,13 +160,12 @@ func TestToolSettingsPageOffersTheDeviceLineEditor(t *testing.T) {
 	if vm.Manager.ConsoleSettings().KeepLineEditing {
 		t.Fatal("the default keeps the line editor: long commands would scroll instead of wrap")
 	}
+	// The flip alone must save it: waiting for 保存 elsewhere on the page made
+	// the switch look broken.
 	if err := tt.Click("保留设备端的行编辑"); err != nil {
 		t.Fatalf("Click() error: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("保存"); err != nil {
-		t.Fatalf("Click() error: %v", err)
-	}
 	if !vm.Manager.ConsoleSettings().KeepLineEditing {
 		t.Fatal("the switch did not save: the device shell keeps wrapping and the history stays gone")
 	}
