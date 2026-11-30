@@ -289,9 +289,11 @@ adb -s <serial> shell -t -t /system/bin/sh +o emacs
 
 启动（`internal/app/terminal.go` 的 `deviceShellPath` / `deviceShellFlags`），并用 `terminal.Options.OnKey`（`consoleLineEditorKeys`）吞掉行编辑器本该处理的键：方向键、Home/End、PageUp/PageDown、Delete、Tab（**不带修饰键时**才吞，`Shift+PageUp` 这类滚动回看仍然留给终端）。不吞的话它们会以 `^[[A` 的字面形式被当成命令执行（实测过）。
 
-**代价：** 设备端没有历史、补全与行内光标；方向键什么也不做。提示行因此写明「长命令按窗口宽度换行（没有历史与补全）」。
+**代价：** 设备端没有历史、补全与行内光标；方向键什么也不做。提示行因此写明「长命令按窗口宽度换行（历史与补全在「工具设置」里开）」。
 
-**这是一个开关**：「工具设置 → 保留设备端的行编辑」（`configuration.json` 的 `console.keepLineEditing`，默认关）。打开后设备 shell 用原样的 `adb shell` 启动：↑/↓ 历史、Tab 补全、行内光标都回来了，但同一条超宽命令又会被设备端左右滚动。保存这个开关会关掉已打开的控制台（`dropEveryConsole`），下次进终端页就按新设置启动；不这样，用户会以为开关没生效。ADR 见 `docs/architecture.md`「终端长命令换行」。
+**这是一个开关**：「工具设置 → 保留设备端的行编辑」（`configuration.json` 的 `console.keepLineEditing`，默认关）。打开后设备 shell 用原样的 `adb shell` 启动：↑/↓ 历史、Tab 补全、行内光标都回来了，但同一条超宽命令又会被设备端左右滚动。**开关一拨就保存**（不再等页面上的「保存」按钮），并立刻关掉已打开的控制台（`dropEveryConsole`）：控制台带着启动时的设置活着，不关掉的话这一拨看起来毫无作用。实测（ConPTY 起 `adb shell`，发 `echo one` 再发 `[A`）：命令被重放，说明行编辑开着时历史确实可用。ADR 见 `docs/architecture.md`「终端长命令换行」。
+
+**「ADB 命令」这一侧的历史由应用自己做。** 那个控制台不是真终端（`lineConsole`：每行一次 `adb shell <args>`，设备端没有 shell 会话），所以 ↑/↓ 由它自己解析 `[A` / `[B`：`history` 记住输入过的行（连续重复不记、上限 200），`cursor` 指向当前显示的那条，`len(history)` 表示用户正在打的那一行，走开前存进 `draft`、走回来再还原。回放要自己重画（`repaint`）：`` + `[K` 抹掉旧行，宽度超过一屏时按行数 `[NA` 上移、逐行清空（宽度取自 `terminal.Size()`，`lineConsole.cols`），否则短命令会留下长命令的尾巴。
 
 ## 6. 提示与错误
 

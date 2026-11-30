@@ -59,6 +59,9 @@ var (
 	// The device shell runs without its line editor, so the console takes the
 	// cursor keys before they reach it as escape sequences.
 	_ = func(o terminal.Options) func(ui.Modifiers, ui.Key) bool { return o.OnKey }
+	// The adb console repaints a recalled command, so it needs the width the
+	// terminal wrapped that line at.
+	_ = (*terminal.Terminal).Size
 	_ = ui.NewRouter
 	_ = (*ui.Router).Push
 	_ = (*ui.Router).View

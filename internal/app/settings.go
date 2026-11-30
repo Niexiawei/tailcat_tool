@@ -19,7 +19,6 @@ func (vm *ViewModel) settingsPage(c *ui.Context) {
 		vm.SettingsLoaded = true
 	}
 	saved := vm.Manager.Tools()
-	savedConsole := vm.Manager.ConsoleSettings()
 	ui.Scroll(c).Fill().Children(func() {
 		ui.Column(c).FillWidth().Padding(20).Gap(12).Children(func() {
 			components.Text(c, "工具设置").FontSize(18).Bold()
@@ -30,7 +29,13 @@ func (vm *ViewModel) settingsPage(c *ui.Context) {
 			field(c, "scrcpy（可选）", &vm.SettingsDraft.Scrcpy, false)
 
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				// The switch saves on the spot: a preference that waits for a
+				// button elsewhere on the page reads as broken.
+				before := vm.SettingsConsole.KeepLineEditing
 				components.Switch(c, &vm.SettingsConsole.KeepLineEditing, "保留设备端的行编辑")
+				if vm.SettingsConsole.KeepLineEditing != before {
+					vm.applyConsoleSettings()
+				}
 				components.Text(c, "开启时：设备 shell 有命令历史（↑/↓）、补全与行内光标，但比窗口宽的命令会被它左右滚动。默认不开启：长命令按窗口宽度换行，没有历史与补全。").
 					FontSize(11).TextColor(theme.TextMuted)
 			})
@@ -56,10 +61,8 @@ func (vm *ViewModel) settingsPage(c *ui.Context) {
 						vm.Notify("已保存设置")
 					}
 				}
-				dirty := vm.SettingsDraft != saved || vm.SettingsConsole != savedConsole
-				if components.Button(c, "放弃修改", components.ButtonOutline).Disabled(!dirty).Clicked() {
+				if components.Button(c, "放弃修改", components.ButtonOutline).Disabled(vm.SettingsDraft == saved).Clicked() {
 					vm.SettingsDraft = saved
-					vm.SettingsConsole = savedConsole
 					vm.SettingsError = ""
 				}
 			})
@@ -94,14 +97,17 @@ func (vm *ViewModel) toolStatusRow(c *ui.Context, component core.ToolComponent) 
 // saveSettings writes the page's draft, tools first: a bad path is the one thing
 // that can fail, and it must not leave the console preferences half saved.
 func (vm *ViewModel) saveSettings() error {
-	if err := vm.Manager.UpdateTools(vm.SettingsDraft); err != nil {
-		return err
-	}
+	return vm.Manager.UpdateTools(vm.SettingsDraft)
+}
+
+// applyConsoleSettings saves the switch the moment it is flipped, and closes
+// the open consoles: a console keeps the settings it started with, so without
+// this the flip would do nothing until the user left the terminal tab.
+func (vm *ViewModel) applyConsoleSettings() {
 	if err := vm.Manager.UpdateConsoleSettings(vm.SettingsConsole); err != nil {
-		return err
+		vm.SettingsError = err.Error()
+		return
 	}
-	// A console keeps the settings it started with: the open ones close, so the
-	// next visit starts the shell the way the page now says.
+	vm.SettingsError = ""
 	vm.dropEveryConsole()
-	return nil
 }
