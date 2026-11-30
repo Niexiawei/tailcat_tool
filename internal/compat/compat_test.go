@@ -56,6 +56,9 @@ var (
 	_ = ui.Element.Grow
 	_ = terminal.New
 	_ = terminal.View
+	// The device shell runs without its line editor, so the console takes the
+	// cursor keys before they reach it as escape sequences.
+	_ = func(o terminal.Options) func(ui.Modifiers, ui.Key) bool { return o.OnKey }
 	_ = ui.NewRouter
 	_ = (*ui.Router).Push
 	_ = (*ui.Router).View

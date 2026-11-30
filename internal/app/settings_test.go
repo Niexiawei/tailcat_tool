@@ -5,6 +5,7 @@ import (
 
 	"github.com/Niexiawei/tailcat-tool/internal/core"
 	"github.com/egoist/mygo/ui"
+	"github.com/google/uuid"
 )
 
 // TestSidebarMenuOpensToolSettings pins the move: the tool paths are a page of
@@ -89,7 +90,7 @@ func TestToolSettingsPageSavesTheDraft(t *testing.T) {
 	if got := vm.Manager.Tools().ADB; got != "/usr/local/bin/adb" {
 		t.Fatalf("saved ADB = %q, want the draft", got)
 	}
-	if !tt.HasText("已保存工具设置") {
+	if !tt.HasText("已保存设置") {
 		t.Fatalf("no toast after saving; texts = %v", tt.Texts())
 	}
 	if got := vm.Router.Path(); got != SettingsRoute {
@@ -145,5 +146,33 @@ func TestToolSettingsBreadcrumbIsUnderHome(t *testing.T) {
 	}
 	if got := vm.Router.Path(); got != DeviceIndexRoute {
 		t.Fatalf("path = %q after the breadcrumb, want %q", got, DeviceIndexRoute)
+	}
+}
+
+func TestToolSettingsPageOffersTheDeviceLineEditor(t *testing.T) {
+	vm := newTestViewModel(t)
+	vm.consoles = map[string]*consoleHost{uuid.New().String() + "|adb:x:shell": {}}
+	vm.OpenTools()
+	tt := ui.NewTester(vm.ContentView, 900, 700)
+	if !tt.HasText("保留设备端的行编辑") {
+		t.Fatalf("the settings page says nothing about the device's line editor; texts = %v", tt.Texts())
+	}
+	if vm.Manager.ConsoleSettings().KeepLineEditing {
+		t.Fatal("the default keeps the line editor: long commands would scroll instead of wrap")
+	}
+	if err := tt.Click("保留设备端的行编辑"); err != nil {
+		t.Fatalf("Click() error: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("保存"); err != nil {
+		t.Fatalf("Click() error: %v", err)
+	}
+	if !vm.Manager.ConsoleSettings().KeepLineEditing {
+		t.Fatal("the switch did not save: the device shell keeps wrapping and the history stays gone")
+	}
+	// A console that is open keeps the settings it started with, so it closes:
+	// the next visit starts the shell the page now asks for.
+	if len(vm.consoles) != 0 {
+		t.Fatalf("consoles = %d, want them closed so the new setting applies", len(vm.consoles))
 	}
 }

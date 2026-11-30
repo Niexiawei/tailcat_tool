@@ -699,7 +699,7 @@ func TestSavedToolSettingsIsAToastNotInlineText(t *testing.T) {
 	if err := tt.Click("保存"); err != nil {
 		t.Fatalf("Click() error: %v", err)
 	}
-	if !tt.HasText("已保存工具设置") {
+	if !tt.HasText("已保存设置") {
 		t.Fatalf("no toast after saving; texts = %v", tt.Texts())
 	}
 	// A toast is transient and has no dismiss button; the banner it replaced
@@ -709,7 +709,7 @@ func TestSavedToolSettingsIsAToastNotInlineText(t *testing.T) {
 	}
 	tt.Advance(5 * time.Second)
 	tt.Frame()
-	if tt.HasText("已保存工具设置") {
+	if tt.HasText("已保存设置") {
 		t.Fatalf("the message did not expire, so it is not a toast; texts = %v", tt.Texts())
 	}
 }

@@ -57,6 +57,9 @@ type ViewModel struct {
 	// DetailTab is the device page's current tab; see detailOverview and the
 	// constants beside it.
 	DetailTab int
+	// SettingsConsole is the settings page's draft of the terminal preferences,
+	// saved with the tool paths by the same button.
+	SettingsConsole core.ConsoleSettings
 	// ConsoleTab is ConsoleShell or ConsoleADB inside the terminal tab.
 	ConsoleTab int
 	// Demo marks the simulated environment.
@@ -188,8 +191,10 @@ type ViewModel struct {
 	// following when the user navigates away.
 	activeLog *logFilter
 
-	// consoles holds the embedded terminal of each device.
-	consoles map[uuid.UUID]*consoleHost
+	// consoles holds the embedded terminal of each device in each mode, keyed by
+	// consoleID: both modes of a device are kept at once, so switching between
+	// them does not throw away a typed line or the scrollback.
+	consoles map[string]*consoleHost
 	// logFilters holds one log view per device, for the device page's tab.
 	logFilters map[uuid.UUID]*logFilter
 	// resources holds the resource page's state per device.

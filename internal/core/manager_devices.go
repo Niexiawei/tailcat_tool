@@ -63,9 +63,32 @@ func (m *Manager) persistLocked() error {
 	return m.config.Save(Configuration{
 		Profiles:     m.profiles,
 		Tools:        m.tools,
+		Console:      m.console,
 		RelayPresets: m.relayPresets,
 		RelayHistory: m.relayHistory,
 	})
+}
+
+// ConsoleSettings returns the terminal page's preferences.
+func (m *Manager) ConsoleSettings() ConsoleSettings {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.console
+}
+
+// UpdateConsoleSettings saves the terminal page's preferences. The consoles that
+// are open keep the settings they started with: a new one takes these.
+func (m *Manager) UpdateConsoleSettings(settings ConsoleSettings) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	saved := m.console
+	m.console = settings
+	if err := m.persistLocked(); err != nil {
+		m.console = saved
+		return err
+	}
+	m.notify()
+	return nil
 }
 
 // SaveDevice creates or updates a saved device.

@@ -254,11 +254,11 @@ func TestLeavingTheTerminalTabDoesNotWaitForItsProcess(t *testing.T) {
 
 	vm := newTestViewModel(t)
 	id := uuid.New()
-	vm.consoles = map[uuid.UUID]*consoleHost{id: {key: "adb:shell"}}
+	vm.consoles = map[string]*consoleHost{id.String() + "|adb:shell": {}}
 
 	done := make(chan struct{})
 	go func() {
-		vm.dropConsole(id)
+		vm.dropConsoles(id)
 		close(done)
 	}()
 	select {
@@ -276,7 +276,7 @@ func TestQuittingTheAppWaitsForTheConsoles(t *testing.T) {
 	closeConsole = func(*consoleHost) { stopped <- struct{}{} }
 
 	vm := newTestViewModel(t)
-	vm.consoles = map[uuid.UUID]*consoleHost{uuid.New(): {key: "adb:shell"}}
+	vm.consoles = map[string]*consoleHost{uuid.New().String() + "|adb:shell": {}}
 	vm.CloseConsoles()
 	select {
 	case <-stopped:

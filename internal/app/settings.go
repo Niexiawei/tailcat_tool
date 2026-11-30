@@ -14,10 +14,12 @@ func (vm *ViewModel) settingsPage(c *ui.Context) {
 	theme := c.Theme()
 	if !vm.SettingsLoaded {
 		vm.SettingsDraft = vm.Manager.Tools()
+		vm.SettingsConsole = vm.Manager.ConsoleSettings()
 		vm.SettingsError = ""
 		vm.SettingsLoaded = true
 	}
 	saved := vm.Manager.Tools()
+	savedConsole := vm.Manager.ConsoleSettings()
 	ui.Scroll(c).Fill().Children(func() {
 		ui.Column(c).FillWidth().Padding(20).Gap(12).Children(func() {
 			components.Text(c, "工具设置").FontSize(18).Bold()
@@ -26,6 +28,12 @@ func (vm *ViewModel) settingsPage(c *ui.Context) {
 
 			field(c, "ADB（必需）", &vm.SettingsDraft.ADB, false)
 			field(c, "scrcpy（可选）", &vm.SettingsDraft.Scrcpy, false)
+
+			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				components.Switch(c, &vm.SettingsConsole.KeepLineEditing, "保留设备端的行编辑")
+				components.Text(c, "开启时：设备 shell 有命令历史（↑/↓）、补全与行内光标，但比窗口宽的命令会被它左右滚动。默认不开启：长命令按窗口宽度换行，没有历史与补全。").
+					FontSize(11).TextColor(theme.TextMuted)
+			})
 
 			// What each tool currently resolves to, computed from the draft so
 			// a corrected path is confirmed before it is saved.
@@ -41,15 +49,17 @@ func (vm *ViewModel) settingsPage(c *ui.Context) {
 
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				if components.Button(c, "保存", components.ButtonPrimary).Clicked() {
-					if err := vm.Manager.UpdateTools(vm.SettingsDraft); err != nil {
+					if err := vm.saveSettings(); err != nil {
 						vm.SettingsError = err.Error()
 					} else {
 						vm.SettingsError = ""
-						vm.Notify("已保存工具设置")
+						vm.Notify("已保存设置")
 					}
 				}
-				if components.Button(c, "放弃修改", components.ButtonOutline).Disabled(vm.SettingsDraft == saved).Clicked() {
+				dirty := vm.SettingsDraft != saved || vm.SettingsConsole != savedConsole
+				if components.Button(c, "放弃修改", components.ButtonOutline).Disabled(!dirty).Clicked() {
 					vm.SettingsDraft = saved
+					vm.SettingsConsole = savedConsole
 					vm.SettingsError = ""
 				}
 			})
@@ -79,4 +89,19 @@ func (vm *ViewModel) toolStatusRow(c *ui.Context, component core.ToolComponent) 
 		// that says which binary will run, so it keeps a full-text tooltip.
 		components.Tooltip(c, components.Text(c, path).FontSize(11).TextColor(theme.TextMuted).SingleLine(), path).Grow(1)
 	})
+}
+
+// saveSettings writes the page's draft, tools first: a bad path is the one thing
+// that can fail, and it must not leave the console preferences half saved.
+func (vm *ViewModel) saveSettings() error {
+	if err := vm.Manager.UpdateTools(vm.SettingsDraft); err != nil {
+		return err
+	}
+	if err := vm.Manager.UpdateConsoleSettings(vm.SettingsConsole); err != nil {
+		return err
+	}
+	// A console keeps the settings it started with: the open ones close, so the
+	// next visit starts the shell the way the page now says.
+	vm.dropEveryConsole()
+	return nil
 }

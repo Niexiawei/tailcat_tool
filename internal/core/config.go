@@ -10,12 +10,23 @@ import (
 // Swift build so an existing configuration.json keeps working; the "tailcat"
 // tool path it used to hold is ignored and not written back.
 type Configuration struct {
-	Profiles     []Profile     `json:"profiles"`
-	Tools        ToolSettings  `json:"tools"`
-	RelayPresets []RelayPreset `json:"relayPresets"`
+	Profiles     []Profile       `json:"profiles"`
+	Tools        ToolSettings    `json:"tools"`
+	Console      ConsoleSettings `json:"console"`
+	RelayPresets []RelayPreset   `json:"relayPresets"`
 	// RelayHistory is the custom DERP sources saved devices have used, newest
 	// first. It is separate from RelayPresets: those are named by the user.
 	RelayHistory []RelayHistoryEntry `json:"relayHistory"`
+}
+
+// ConsoleSettings are the terminal page's preferences, saved with everything
+// else in configuration.json.
+type ConsoleSettings struct {
+	// KeepLineEditing leaves the device shell's line editor on: history,
+	// completion and the cursor keys work, but a command wider than the pane is
+	// scrolled sideways with a "<" at the edge instead of wrapping. Off by
+	// default, because a command a user cannot read is the worse problem.
+	KeepLineEditing bool `json:"keepLineEditing"`
 }
 
 // ConfigStore reads and writes configuration.json inside a directory.
