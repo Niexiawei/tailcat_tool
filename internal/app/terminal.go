@@ -86,14 +86,14 @@ func (vm *ViewModel) consoleView(c *ui.Context, profile core.Profile, session co
 	// A page shows one device: another device's consoles are dropped here, so a
 	// device navigated away from does not leave an adb shell behind.
 	vm.keepConsolesOf(device)
-	host, err := vm.console(profile, session)
-	if err != nil {
-		components.Text(c, "终端不可用："+err.Error()).FontSize(11)
-		return
-	}
 	theme := c.Theme()
 	ui.Column(c).Fill().Gap(6).Children(func() {
-		components.Text(c, vm.consoleHint(session)).FontSize(11).TextColor(theme.TextMuted)
+		vm.consoleHeader(c, session)
+		host, err := vm.console(profile, session)
+		if err != nil {
+			components.Text(c, "终端不可用："+err.Error()).FontSize(11)
+			return
+		}
 		// The console is its own black pane, so it gets a frame and rounded
 		// corners instead of bleeding into the page: the 1 DIP padding keeps
 		// the terminal's paint off the border.
@@ -105,6 +105,45 @@ func (vm *ViewModel) consoleView(c *ui.Context, profile core.Profile, session co
 			view.OnUnmount(func() { vm.unmountedConsole(device, vm.ConsoleTab) })
 		})
 	})
+}
+
+// consoleHeader says what the console runs and, for the device shell, carries
+// the switch that decides between a line editor (history) and wrapping. It sits
+// here and not only in the settings page because this is where the absence of
+// the arrow keys is noticed.
+func (vm *ViewModel) consoleHeader(c *ui.Context, session core.Session) {
+	theme := c.Theme()
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		components.Text(c, vm.consoleHint(session)).FontSize(11).TextColor(theme.TextMuted).Grow(1)
+		if vm.ConsoleTab != ConsoleShell || consoleKey(session, vm.ConsoleTab) == "idle" {
+			return
+		}
+		// No draft: the switch shows what is saved, so the two places that have
+		// it cannot disagree.
+		keep := vm.Manager.ConsoleSettings().KeepLineEditing
+		components.Switch(c, &keep, "↑/↓ 历史", components.SwitchOptions{Compact: true})
+		if keep != vm.Manager.ConsoleSettings().KeepLineEditing {
+			vm.setKeepLineEditing(keep)
+		}
+	})
+}
+
+// setKeepLineEditing saves the switch and restarts the consoles: a console lives
+// with the settings it started with, so without the restart the flip does
+// nothing until the user leaves the terminal tab.
+func (vm *ViewModel) setKeepLineEditing(keep bool) {
+	settings := vm.Manager.ConsoleSettings()
+	settings.KeepLineEditing = keep
+	if err := vm.Manager.UpdateConsoleSettings(settings); err != nil {
+		vm.Fail(err)
+		return
+	}
+	vm.dropEveryConsole()
+	if keep {
+		vm.Notify("已打开设备端的行编辑：↑/↓ 有历史，长命令改为左右滚动")
+		return
+	}
+	vm.Notify("已关闭设备端的行编辑：长命令折行，↑/↓ 无历史")
 }
 
 // console returns the device's console for the current tab, building one when

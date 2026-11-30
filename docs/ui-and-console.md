@@ -291,7 +291,7 @@ adb -s <serial> shell -t -t /system/bin/sh +o emacs
 
 **代价：** 设备端没有历史、补全与行内光标；方向键什么也不做。提示行因此写明「长命令按窗口宽度换行（历史与补全在「工具设置」里开）」。
 
-**这是一个开关**：「工具设置 → 保留设备端的行编辑」（`configuration.json` 的 `console.keepLineEditing`，默认关）。打开后设备 shell 用原样的 `adb shell` 启动：↑/↓ 历史、Tab 补全、行内光标都回来了，但同一条超宽命令又会被设备端左右滚动。**开关一拨就保存**（不再等页面上的「保存」按钮），并立刻关掉已打开的控制台（`dropEveryConsole`）：控制台带着启动时的设置活着，不关掉的话这一拨看起来毫无作用。实测（ConPTY 起 `adb shell`，发 `echo one` 再发 `[A`）：命令被重放，说明行编辑开着时历史确实可用。ADR 见 `docs/architecture.md`「终端长命令换行」。
+**这是一个开关**，两处都有、同一个真值（都读 `Manager.ConsoleSettings()`，页面不留草稿）：终端页控制台上方的「↑/↓ 历史」（`consoleHeader`，只在设备 Shell 页签出现），以及「工具设置 → 保留设备端的行编辑」。只放设置页时用户找不到、以为开关没生效——实际上 `configuration.json` 里连 `console` 键都没写出来过，就是没拨到。（`configuration.json` 的 `console.keepLineEditing`，默认关）。打开后设备 shell 用原样的 `adb shell` 启动：↑/↓ 历史、Tab 补全、行内光标都回来了，但同一条超宽命令又会被设备端左右滚动。**开关一拨就保存**（不再等页面上的「保存」按钮），`setKeepLineEditing` 还立刻关掉已打开的控制台（`dropEveryConsole`）并给一条 toast：控制台带着启动时的设置活着，不关掉的话这一拨看起来毫无作用，而「看起来没反应」正是用户报告的原话。实测（ConPTY 起 `adb shell`，发 `echo one` 再发 `[A`）：命令被重放，说明行编辑开着时历史确实可用。ADR 见 `docs/architecture.md`「终端长命令换行」。
 
 **「ADB 命令」这一侧的历史由应用自己做。** 那个控制台不是真终端（`lineConsole`：每行一次 `adb shell <args>`，设备端没有 shell 会话），所以 ↑/↓ 由它自己解析 `[A` / `[B`：`history` 记住输入过的行（连续重复不记、上限 200），`cursor` 指向当前显示的那条，`len(history)` 表示用户正在打的那一行，走开前存进 `draft`、走回来再还原。回放要自己重画（`repaint`）：`` + `[K` 抹掉旧行，宽度超过一屏时按行数 `[NA` 上移、逐行清空（宽度取自 `terminal.Size()`，`lineConsole.cols`），否则短命令会留下长命令的尾巴。
 
