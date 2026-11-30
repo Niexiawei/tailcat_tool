@@ -14,7 +14,6 @@ func (vm *ViewModel) settingsPage(c *ui.Context) {
 	theme := c.Theme()
 	if !vm.SettingsLoaded {
 		vm.SettingsDraft = vm.Manager.Tools()
-		vm.SettingsConsole = vm.Manager.ConsoleSettings()
 		vm.SettingsError = ""
 		vm.SettingsLoaded = true
 	}
@@ -29,12 +28,13 @@ func (vm *ViewModel) settingsPage(c *ui.Context) {
 			field(c, "scrcpy（可选）", &vm.SettingsDraft.Scrcpy, false)
 
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
-				// The switch saves on the spot: a preference that waits for a
-				// button elsewhere on the page reads as broken.
-				before := vm.SettingsConsole.KeepLineEditing
-				components.Switch(c, &vm.SettingsConsole.KeepLineEditing, "保留设备端的行编辑")
-				if vm.SettingsConsole.KeepLineEditing != before {
-					vm.applyConsoleSettings()
+				// The switch saves on the spot, and it is not a draft: the
+				// terminal page carries the same switch, and a draft would let
+				// the two disagree.
+				keep := vm.Manager.ConsoleSettings().KeepLineEditing
+				components.Switch(c, &keep, "保留设备端的行编辑")
+				if keep != vm.Manager.ConsoleSettings().KeepLineEditing {
+					vm.setKeepLineEditing(keep)
 				}
 				components.Text(c, "开启时：设备 shell 有命令历史（↑/↓）、补全与行内光标，但比窗口宽的命令会被它左右滚动。默认不开启：长命令按窗口宽度换行，没有历史与补全。").
 					FontSize(11).TextColor(theme.TextMuted)
@@ -98,16 +98,4 @@ func (vm *ViewModel) toolStatusRow(c *ui.Context, component core.ToolComponent) 
 // that can fail, and it must not leave the console preferences half saved.
 func (vm *ViewModel) saveSettings() error {
 	return vm.Manager.UpdateTools(vm.SettingsDraft)
-}
-
-// applyConsoleSettings saves the switch the moment it is flipped, and closes
-// the open consoles: a console keeps the settings it started with, so without
-// this the flip would do nothing until the user left the terminal tab.
-func (vm *ViewModel) applyConsoleSettings() {
-	if err := vm.Manager.UpdateConsoleSettings(vm.SettingsConsole); err != nil {
-		vm.SettingsError = err.Error()
-		return
-	}
-	vm.SettingsError = ""
-	vm.dropEveryConsole()
 }
