@@ -12,7 +12,7 @@ import (
 
 // shellConsoleOptions asks the view model for the Shell console's terminal
 // options, with the terminal library stubbed out.
-func shellConsoleOptions(t *testing.T) terminal.Options {
+func shellConsoleOptions(t *testing.T, configure ...func(*ViewModel)) terminal.Options {
 	t.Helper()
 	var opts terminal.Options
 	original := newTerminal
@@ -29,6 +29,9 @@ func shellConsoleOptions(t *testing.T) terminal.Options {
 	vm, _ := newRunnerViewModel(t, func(core.Command) (core.Result, error) {
 		return core.Result{Output: "device\n"}, nil
 	})
+	for _, fn := range configure {
+		fn(vm)
+	}
 	profile := vm.Manager.Profiles()[0]
 	if err := vm.Manager.Connect(t.Context(), profile.ID); err != nil {
 		t.Fatalf("Connect() error: %v", err)
@@ -74,5 +77,22 @@ func TestShellConsoleSwallowsItsLineEditorKeys(t *testing.T) {
 	// Shift+PageUp and the like stay the terminal's scrollback keys.
 	if opts.OnKey(ui.Shift, ui.KeyPageUp) {
 		t.Fatal("the terminal's scrollback key was swallowed")
+	}
+}
+
+func TestShellConsoleKeepsLineEditingWhenAsked(t *testing.T) {
+	opts := shellConsoleOptions(t, func(vm *ViewModel) {
+		if err := vm.Manager.UpdateConsoleSettings(core.ConsoleSettings{KeepLineEditing: true}); err != nil {
+			t.Fatalf("UpdateConsoleSettings() error: %v", err)
+		}
+	})
+
+	// With the line editor kept, the shell starts as adb starts it, and nothing
+	// swallows the cursor keys: history and completion are the point.
+	if got := opts.Command[len(opts.Command)-1]; got != "shell" {
+		t.Fatalf("command = %q, want a plain adb shell", opts.Command)
+	}
+	if opts.OnKey != nil {
+		t.Fatal("the console swallows keys although the shell's line editor handles them")
 	}
 }

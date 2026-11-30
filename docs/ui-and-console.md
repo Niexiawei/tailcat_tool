@@ -289,7 +289,9 @@ adb -s <serial> shell -t -t /system/bin/sh +o emacs
 
 启动（`internal/app/terminal.go` 的 `deviceShellPath` / `deviceShellFlags`），并用 `terminal.Options.OnKey`（`consoleLineEditorKeys`）吞掉行编辑器本该处理的键：方向键、Home/End、PageUp/PageDown、Delete、Tab（**不带修饰键时**才吞，`Shift+PageUp` 这类滚动回看仍然留给终端）。不吞的话它们会以 `^[[A` 的字面形式被当成命令执行（实测过）。
 
-**代价：** 设备端没有历史、补全与行内光标；方向键什么也不做。提示行因此写明「长命令按窗口宽度换行（没有历史与补全）」。ADR 见 `docs/architecture.md`「终端长命令换行」。
+**代价：** 设备端没有历史、补全与行内光标；方向键什么也不做。提示行因此写明「长命令按窗口宽度换行（没有历史与补全）」。
+
+**这是一个开关**：「工具设置 → 保留设备端的行编辑」（`configuration.json` 的 `console.keepLineEditing`，默认关）。打开后设备 shell 用原样的 `adb shell` 启动：↑/↓ 历史、Tab 补全、行内光标都回来了，但同一条超宽命令又会被设备端左右滚动。保存这个开关会关掉已打开的控制台（`dropEveryConsole`），下次进终端页就按新设置启动；不这样，用户会以为开关没生效。ADR 见 `docs/architecture.md`「终端长命令换行」。
 
 ## 6. 提示与错误
 

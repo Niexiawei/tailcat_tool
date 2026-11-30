@@ -151,6 +151,9 @@ func (vm *ViewModel) consoleHint(session core.Session) string {
 		if vm.ConsoleTab == ConsoleADB {
 			return "已连接 " + session.Serial + " · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）"
 		}
+		if vm.Manager.ConsoleSettings().KeepLineEditing {
+			return "已连接 " + session.Serial + " · 命令直接在该设备的 shell 中执行 · 长命令会被设备端左右滚动（工具设置里可改为换行）"
+		}
 		return "已连接 " + session.Serial + " · 命令直接在该设备的 shell 中执行 · 长命令按窗口宽度换行（没有历史与补全）"
 	}
 	return "设备未连接 · 可在此查看提示，输入的命令不会执行"
@@ -162,11 +165,19 @@ func (vm *ViewModel) newConsole(profile core.Profile, session core.Session) (*co
 	connected := consoleKey(session, vm.ConsoleTab) != "idle" && !vm.Demo
 	if connected && vm.ConsoleTab == ConsoleShell {
 		if adbPath := vm.Manager.Tools().FindToolPath(core.ToolADB, vm.Locate); adbPath != "" {
-			term, err := newTerminal(terminal.Options{
-				Command: []string{adbPath, "-s", session.Serial, "shell", "-t", "-t", deviceShellPath, "+o", "emacs"},
+			opts := terminal.Options{
+				Command: []string{adbPath, "-s", session.Serial, "shell"},
 				Theme:   consoleTheme(),
-				OnKey:   consoleLineEditorKeys,
-			})
+			}
+			if !vm.Manager.ConsoleSettings().KeepLineEditing {
+				// The shell runs without its line editor: mksh's scrolls a line
+				// wider than the pane sideways and marks the cut with "<", while
+				// the tty echoes it and wraps. adb needs -t, twice so it forces a
+				// remote terminal, or that shell runs non-interactively.
+				opts.Command = append(opts.Command, "-t", "-t", deviceShellPath, "+o", "emacs")
+				opts.OnKey = consoleLineEditorKeys
+			}
+			term, err := newTerminal(opts)
 			if err == nil {
 				return &consoleHost{term: term}, nil
 			}
@@ -267,6 +278,14 @@ func (vm *ViewModel) dropConsoles(device uuid.UUID) {
 		if consoleKeyOf(key) == device {
 			vm.dropConsoleKey(key)
 		}
+	}
+}
+
+// dropEveryConsole closes every console, off the render thread: a setting that
+// changes how a console starts closes them, so the next visit takes the new one.
+func (vm *ViewModel) dropEveryConsole() {
+	for key := range vm.consoles {
+		vm.dropConsoleKey(key)
 	}
 }
 

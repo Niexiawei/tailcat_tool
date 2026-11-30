@@ -57,6 +57,9 @@ type ViewModel struct {
 	// DetailTab is the device page's current tab; see detailOverview and the
 	// constants beside it.
 	DetailTab int
+	// SettingsConsole is the settings page's draft of the terminal preferences,
+	// saved with the tool paths by the same button.
+	SettingsConsole core.ConsoleSettings
 	// ConsoleTab is ConsoleShell or ConsoleADB inside the terminal tab.
 	ConsoleTab int
 	// Demo marks the simulated environment.
