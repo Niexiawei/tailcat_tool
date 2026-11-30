@@ -256,6 +256,12 @@ func (vm *ViewModel) devicePage(c *ui.Context, profile core.Profile) {
 			}
 		})
 		components.Tabs(c, &vm.DetailTab, components.TabsSegmented, "概览", "资源", "终端", "文件", "日志")
+		// The terminal tab keeps both of its consoles while the user switches
+		// between them; leaving the tab closes them, or the hidden side would
+		// keep an adb shell running.
+		if vm.DetailTab != detailTerminal {
+			vm.dropConsoles(profile.ID)
+		}
 		switch vm.DetailTab {
 		case detailResources:
 			vm.resourcePage(c, profile, session)

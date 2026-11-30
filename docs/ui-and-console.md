@@ -248,24 +248,28 @@ func (m *Manager) RunADB(ctx context.Context, id uuid.UUID, args []string, timeo
 ### 5.4 控制台的生命周期
 
 ```go
-key := consoleKey(session, mode)   // "idle" | "adb:<serial>:shell" | "adb:<serial>:cmd"
-if host != nil && host.key != key { drop }
-if host != nil && host.exited()  { drop }   // Terminal.Done() 已关闭
+id := consoleID(device, session, mode)  // "<device>|idle" | "<device>|adb:<serial>:shell" | "<device>|adb:<serial>:cmd"
+host := vm.consoles[id]
+if host != nil && host.exited() { drop }   // Terminal.Done() 已关闭
 if host == nil { create }
+vm.keepConsolesOf(device)                  // 别的设备的控制台在这里关掉
 view := terminal.View(c, host.term).AutoFocus()
-view.OnUnmount(func() { vm.dropConsole(device) })
+view.OnUnmount(func() { vm.unmountedConsole(device, mode) })
 ```
 
-两条重建规则解决两类死终端：
+关键点是**键里带设备与模式两段**：`consoles` 是 `map[string]*consoleHost`，同一台设备的「设备 Shell」与「ADB 命令」**各有一份、同时存在**。切换子页签只是换一块视图，两边都保留自己的滚屏与**已经敲了一半的命令**（调试时来回对照两条命令是常态）。代价是同一设备最多两个终端对象，其中只有 Shell 那侧是真实进程。
 
-1. **换页/换模式/连接状态变化** → key 变了 → 关闭旧的、建新的；
-2. **程序自己退出** → `Terminal.Done()` 已关闭 → 建新的。
+三条规则解决死终端，同时不误杀活着的那个：
 
-没有这两条时，离开页面再回来会看到一个 `[Process exited]` 的终端，敲什么都没反应。
+1. **程序自己退出**（设备掉线、adb 退出）→ `Terminal.Done()` 已关闭 → 重建；
+2. **只是切换子页签** → `OnUnmount` 里 `vm.unmountedConsole(device, mode)` 发现 `vm.ConsoleTab` 已经换了 → **什么都不关**；
+3. **离开「终端」页签或离开这台设备** → `detail.go` 在 `DetailTab != detailTerminal` 时调 `vm.dropConsoles(device)`，`unmountedConsole` 在页签没变时也会关，两条路各关一半；`keepConsolesOf` 负责设备切换后清理别人的。
+
+没有第 1 条时，离开页面再回来会看到一个 `[Process exited]` 的终端，敲什么都没反应。
 
 退出应用时 `App.Quit()` 调 `vm.CloseConsoles()` 统一关闭。
 
-**关闭不在渲染线程上做**：`dropConsole` 把 `closeConsole(host)` 丢给 goroutine，因为关一个终端等于杀它背后的 `adb shell`，Windows 上是一次 `taskkill /T /F`（实测约 0.8 秒）。第一版在 `OnUnmount` 里同步关，于是"离开终端页签"和"从设备页跳到别的页面"都会卡一下。`CloseConsoles` 反过来必须等：退出应用时同步关完再退，否则 adb shell 会变成孤儿进程。`TestLeavingTheTerminalTabDoesNotWaitForItsProcess` 与 `TestQuittingTheAppWaitsForTheConsoles` 各钉一半。
+**关闭不在渲染线程上做**：`dropConsoleKey` 把 `closeConsole(host)` 丢给 goroutine，因为关一个终端等于杀它背后的 `adb shell`，Windows 上是一次 `taskkill /T /F`（实测约 0.8 秒）。第一版在 `OnUnmount` 里同步关，于是"离开终端页签"和"从设备页跳到别的页面"都会卡一下。`CloseConsoles` 反过来必须等：退出应用时同步关完再退，否则 adb shell 会变成孤儿进程。`TestLeavingTheTerminalTabDoesNotWaitForItsProcess`、`TestQuittingTheAppWaitsForTheConsoles`、`TestSwitchingConsoleTabsKeepsEachSide`、`TestSwitchingConsoleTabsDropsNothingOnUnmount`、`TestLeavingTheTerminalTabClosesBothConsoles` 各钉一半。
 
 ### 5.6 长命令与多行输入：为什么关掉设备端的行编辑
 

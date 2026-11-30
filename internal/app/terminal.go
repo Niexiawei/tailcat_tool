@@ -55,7 +55,6 @@ const (
 // consoleHost is the embedded console of one device in one transport state.
 type consoleHost struct {
 	term *terminal.Terminal
-	key  string
 	// lines is the line console, when the terminal talks to a lineConsole
 	// instead of a real program.
 	lines *lineConsole
@@ -73,34 +72,25 @@ func consoleKey(session core.Session, mode int) string {
 	return "adb:" + session.Serial + ":shell"
 }
 
+// consoleID names one device's console in one mode. Both modes are kept at once,
+// so switching between them keeps a half-typed line and the scrollback.
+func consoleID(device uuid.UUID, session core.Session, mode int) string {
+	return device.String() + "|" + consoleKey(session, mode)
+}
+
 // consoleView renders the embedded terminal of a device: an adb shell, an adb
 // command console, or a console that explains why it cannot run anything.
 func (vm *ViewModel) consoleView(c *ui.Context, profile core.Profile, session core.Session) {
-	if vm.consoles == nil {
-		vm.consoles = map[uuid.UUID]*consoleHost{}
+	device := profile.ID
+	// A page shows one device: another device's consoles are dropped here, so a
+	// device navigated away from does not leave an adb shell behind.
+	vm.keepConsolesOf(device)
+	host, err := vm.console(profile, session)
+	if err != nil {
+		components.Text(c, "终端不可用："+err.Error()).FontSize(11)
+		return
 	}
-	key := consoleKey(session, vm.ConsoleTab)
-	host := vm.consoles[profile.ID]
-	if host != nil && host.key != key {
-		vm.dropConsole(profile.ID)
-		host = nil
-	}
-	if host != nil && host.exited() {
-		// The program ended (the device went away, or adb exited): a console
-		// showing "[Process exited]" cannot take input, so start a new one.
-		vm.dropConsole(profile.ID)
-		host = nil
-	}
-	if host == nil {
-		created, err := vm.newConsole(profile, session, key)
-		if err != nil {
-			components.Text(c, "终端不可用："+err.Error()).FontSize(11)
-			return
-		}
-		host = created
-		vm.consoles[profile.ID] = host
-	}
-	device, theme := profile.ID, c.Theme()
+	theme := c.Theme()
 	ui.Column(c).Fill().Gap(6).Children(func() {
 		components.Text(c, vm.consoleHint(session)).FontSize(11).TextColor(theme.TextMuted)
 		// The console is its own black pane, so it gets a frame and rounded
@@ -109,11 +99,37 @@ func (vm *ViewModel) consoleView(c *ui.Context, profile core.Profile, session co
 		ui.Column(c).FillWidth().Grow(1).MinHeight(300).Padding(1).
 			Radius(theme.Radius).Border(1, theme.Border).Clip().Children(func() {
 			view := terminal.View(c, host.term).Fill().Radius(theme.Radius).AutoFocus()
-			// Leaving the page closes the console: coming back starts a fresh
-			// process instead of a dead one.
-			view.OnUnmount(func() { vm.dropConsole(device) })
+			// Leaving the page closes its consoles, but a tab switch keeps
+			// both: the other side's half-typed line must survive.
+			view.OnUnmount(func() { vm.unmountedConsole(device, vm.ConsoleTab) })
 		})
 	})
+}
+
+// console returns the device's console for the current tab, building one when
+// there is none for this transport state. It draws nothing, so a test can watch
+// the lifecycle without a terminal library.
+func (vm *ViewModel) console(profile core.Profile, session core.Session) (*consoleHost, error) {
+	if vm.consoles == nil {
+		vm.consoles = map[string]*consoleHost{}
+	}
+	key := consoleID(profile.ID, session, vm.ConsoleTab)
+	host := vm.consoles[key]
+	if host != nil && host.exited() {
+		// The program ended (the device went away, or adb exited): a console
+		// showing "[Process exited]" cannot take input, so start a new one.
+		vm.dropConsoleKey(key)
+		host = nil
+	}
+	if host != nil {
+		return host, nil
+	}
+	created, err := vm.newConsole(profile, session)
+	if err != nil {
+		return nil, err
+	}
+	vm.consoles[key] = created
+	return created, nil
 }
 
 // exited reports whether the console's program has ended.
@@ -141,9 +157,9 @@ func (vm *ViewModel) consoleHint(session core.Session) string {
 }
 
 // newConsole builds the console for one transport state and mode.
-func (vm *ViewModel) newConsole(profile core.Profile, session core.Session, key string) (*consoleHost, error) {
+func (vm *ViewModel) newConsole(profile core.Profile, session core.Session) (*consoleHost, error) {
 	// The demo never runs real commands, so it gets the idle console too.
-	connected := key != "idle" && !vm.Demo
+	connected := consoleKey(session, vm.ConsoleTab) != "idle" && !vm.Demo
 	if connected && vm.ConsoleTab == ConsoleShell {
 		if adbPath := vm.Manager.Tools().FindToolPath(core.ToolADB, vm.Locate); adbPath != "" {
 			term, err := newTerminal(terminal.Options{
@@ -152,7 +168,7 @@ func (vm *ViewModel) newConsole(profile core.Profile, session core.Session, key 
 				OnKey:   consoleLineEditorKeys,
 			})
 			if err == nil {
-				return &consoleHost{term: term, key: key}, nil
+				return &consoleHost{term: term}, nil
 			}
 		}
 	}
@@ -165,7 +181,7 @@ func (vm *ViewModel) newConsole(profile core.Profile, session core.Session, key 
 		if err != nil {
 			return nil, err
 		}
-		return &consoleHost{term: term, key: key, lines: lines}, nil
+		return &consoleHost{term: term, lines: lines}, nil
 	}
 	// No connection, or no adb to drive it: an idle console.
 	lines := newLineConsole(IdleConsoleText, nil)
@@ -174,7 +190,7 @@ func (vm *ViewModel) newConsole(profile core.Profile, session core.Session, key 
 	if err != nil {
 		return nil, err
 	}
-	return &consoleHost{term: term, key: key, lines: lines}, nil
+	return &consoleHost{term: term, lines: lines}, nil
 }
 
 // idleLineHandler refuses every command of an unconnected device: the line is
@@ -223,17 +239,56 @@ var closeConsole = func(host *consoleHost) {
 	}
 }
 
-// dropConsole closes and forgets a device's console, off the render thread:
-// closing a terminal stops the adb shell behind it, and on Windows that is a
-// `taskkill` that took the better part of a second in the frame that left the
-// page.
-func (vm *ViewModel) dropConsole(id uuid.UUID) {
-	host, ok := vm.consoles[id]
+// unmountedConsole closes a device's consoles when the view that drew them is
+// gone, but not when the user only switched the console tab: that unmounts a view
+// too, and both sides are meant to keep what was typed in them.
+func (vm *ViewModel) unmountedConsole(device uuid.UUID, mode int) {
+	if vm.ConsoleTab != mode {
+		return
+	}
+	vm.dropConsoles(device)
+}
+
+// dropConsoleKey closes and forgets one console, off the render thread: closing
+// a terminal stops the adb shell behind it, and on Windows that is a `taskkill`
+// that took the better part of a second in the frame that left the page.
+func (vm *ViewModel) dropConsoleKey(key string) {
+	host, ok := vm.consoles[key]
 	if !ok {
 		return
 	}
-	delete(vm.consoles, id)
+	delete(vm.consoles, key)
 	go closeConsole(host)
+}
+
+// dropConsoles closes and forgets every console of a device: both modes of it.
+func (vm *ViewModel) dropConsoles(device uuid.UUID) {
+	for key := range vm.consoles {
+		if consoleKeyOf(key) == device {
+			vm.dropConsoleKey(key)
+		}
+	}
+}
+
+// keepConsolesOf drops every console another device owns: the page shows one
+// device, and only its consoles are ones a user can come back to.
+func (vm *ViewModel) keepConsolesOf(device uuid.UUID) {
+	for key := range vm.consoles {
+		if consoleKeyOf(key) != device {
+			vm.dropConsoleKey(key)
+		}
+	}
+}
+
+// consoleKeyOf reads the device out of a consoleID. The two are written together
+// in consoleID, so this pairs with it.
+func consoleKeyOf(key string) uuid.UUID {
+	id, _, _ := strings.Cut(key, "|")
+	device, err := uuid.Parse(id)
+	if err != nil {
+		return uuid.Nil
+	}
+	return device
 }
 
 // CloseConsoles stops every embedded console and waits for it. The app calls it

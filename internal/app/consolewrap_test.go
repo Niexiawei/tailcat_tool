@@ -35,7 +35,7 @@ func shellConsoleOptions(t *testing.T) terminal.Options {
 	}
 	t.Cleanup(func() { vm.Manager.Disconnect(t.Context(), profile.ID) })
 	vm.ConsoleTab = ConsoleShell
-	if _, err := vm.newConsole(profile, vm.Manager.Session(profile.ID), "adb:x:shell"); err == nil {
+	if _, err := vm.newConsole(profile, vm.Manager.Session(profile.ID)); err == nil {
 		t.Fatal("the stubbed terminal library never fails")
 	}
 	return opts

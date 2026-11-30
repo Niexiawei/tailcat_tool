@@ -188,8 +188,10 @@ type ViewModel struct {
 	// following when the user navigates away.
 	activeLog *logFilter
 
-	// consoles holds the embedded terminal of each device.
-	consoles map[uuid.UUID]*consoleHost
+	// consoles holds the embedded terminal of each device in each mode, keyed by
+	// consoleID: both modes of a device are kept at once, so switching between
+	// them does not throw away a typed line or the scrollback.
+	consoles map[string]*consoleHost
 	// logFilters holds one log view per device, for the device page's tab.
 	logFilters map[uuid.UUID]*logFilter
 	// resources holds the resource page's state per device.
