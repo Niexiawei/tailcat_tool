@@ -10,7 +10,6 @@ import (
 
 	"github.com/Niexiawei/tailcat-tool/internal/core"
 	"github.com/egoist/mygo/plugins/terminal"
-	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/google/uuid"
 	"github.com/oneo-me/onevra/source/components"
@@ -32,19 +31,6 @@ func consoleTheme() *terminal.Theme {
 // IdleConsoleText is what an idle console says; tests assert it.
 const IdleConsoleText = "设备未连接"
 
-// The device shell runs without its line editor. mksh's editor scrolls a line
-// wider than the screen sideways and marks the cut with "<" instead of wrapping
-// it (measured with a pseudo-terminal at 133 columns, with the default prompt and
-// with a simple one), and it garbles a command written over several lines. With
-// the editor off the tty echoes the line, so it wraps; the price is history,
-// completion and the cursor keys, which Options.OnKey swallows. adb needs -t,
-// twice so that it forces a remote terminal: without it the shell it is given
-// runs non-interactively and the console stays blank.
-const (
-	deviceShellPath  = "/system/bin/sh"
-	deviceShellFlags = "+o emacs"
-)
-
 // Console modes for the 终端 tab.
 const (
 	// ConsoleShell is an interactive `adb shell` on the device.
@@ -60,208 +46,6 @@ type consoleHost struct {
 	// lines is the line console, when the terminal talks to a lineConsole
 	// instead of a real program.
 	lines *lineConsole
-	// screen is the device shell's terminal, which answers what is on the
-	// input line. It is an interface so a test can give it text.
-	screen consoleScreen
-	// history is what the device shell was told, shared across consoles of the
-	// device, and prompt is what the shell printed in front of the line being
-	// typed. The shell runs without a line editor, so the console is the history
-	// and the arrows must not reach it as escape sequences.
-	history *shellHistory
-	prompt  string
-	// lineStart says the grid's last line is still the bare prompt, printed
-	// after the last command: that is when the prompt can be captured.
-	lineStart bool
-}
-
-// shellHistoryFor returns the history of a device's shell, making it on first
-// use. It lives as long as the view model, not as long as a console.
-func (vm *ViewModel) shellHistoryFor(device uuid.UUID) *shellHistory {
-	if vm.shellHistories == nil {
-		vm.shellHistories = map[uuid.UUID]*shellHistory{}
-	}
-	history := vm.shellHistories[device]
-	if history == nil {
-		history = &shellHistory{}
-		vm.shellHistories[device] = history
-	}
-	return history
-}
-
-// consoleScreen is what the device shell's history reads and writes.
-type consoleScreen interface {
-	Text() string
-	Send(data []byte)
-}
-
-// shellHistory is what a console was told, oldest first, and where ↑/↓ stand:
-// cursor is the entry the line shows, and len(entries) is the line being typed,
-// kept in draft while the arrows walk away from it.
-type shellHistory struct {
-	entries []string
-	cursor  int
-	draft   string
-}
-
-// consoleHistoryLimit is how many commands a console remembers.
-const consoleHistoryLimit = 500
-
-// remember takes the line that was just entered.
-func (h *shellHistory) remember(line string) {
-	h.cursor, h.draft = len(h.entries), ""
-	if strings.TrimSpace(line) == "" || strings.HasSuffix(line, "\\") {
-		// An empty line is not history, and a continuation is not a command:
-		// its next line arrives with the shell's own secondary prompt.
-		return
-	}
-	if len(h.entries) > 0 && h.entries[len(h.entries)-1] == line {
-		return
-	}
-	h.entries = append(h.entries, line)
-	if len(h.entries) > consoleHistoryLimit {
-		h.entries = h.entries[len(h.entries)-consoleHistoryLimit:]
-	}
-	h.cursor = len(h.entries)
-}
-
-// step returns the line delta steps away in the history, and whether there is
-// one: past either end the line stays, so holding the key cannot run off it.
-func (h *shellHistory) step(delta int, onScreen string) (string, bool) {
-	if len(h.entries) == 0 {
-		return "", false
-	}
-	if h.cursor == len(h.entries) {
-		h.draft = onScreen
-	}
-	next := h.cursor + delta
-	if next < 0 || next > len(h.entries) {
-		return "", false
-	}
-	h.cursor = next
-	if next == len(h.entries) {
-		return h.draft, true
-	}
-	return h.entries[next], true
-}
-
-// capturePrompt records what the shell printed before the line, taken from the
-// grid before the first key of that line is echoed onto it.
-func (h *consoleHost) capturePrompt() {
-	if !h.lineStart || h.screen == nil {
-		return
-	}
-	h.prompt = lastGridLine(h.screen.Text())
-	h.lineStart = false
-}
-
-// typed reports what is on the input line, without the prompt, and whether the
-// grid shows that line at all: a full-screen program owns the screen instead.
-func (h *consoleHost) typed() (string, bool) {
-	if h.screen == nil {
-		return "", false
-	}
-	line := lastGridLine(h.screen.Text())
-	if h.prompt != "" {
-		if rest, ok := strings.CutPrefix(line, h.prompt); ok {
-			return rest, true
-		}
-	}
-	// No prompt was captured for this line: its first key came before the shell
-	// printed one, as a paste after Enter does. The shell's own prompt markers
-	// still say where the line starts.
-	return promptTail(line)
-}
-
-// promptTail cuts a line after the last prompt marker of the shell: mksh's "$ ",
-// or "# " of a root shell.
-func promptTail(line string) (string, bool) {
-	at := -1
-	for _, marker := range [...]string{"$ ", "# "} {
-		if i := strings.LastIndex(line, marker); i > at {
-			at = i
-		}
-	}
-	if at < 0 {
-		return "", false
-	}
-	return line[at+2:], true
-}
-
-// keys runs the keys the missing line editor would have handled. Up and Down
-// walk the history; the others would reach the shell as "^[[A" and run as a
-// command, so they do nothing. Enter goes on to the shell, once it is recorded.
-func (h *consoleHost) keys(mods ui.Modifiers, key ui.Key) bool {
-	// Any key starts the line, a capital letter included: this is the moment
-	// the grid still shows the prompt alone.
-	h.capturePrompt()
-	if mods != 0 {
-		// Shift+PageUp and the like are the terminal's own scrollback keys.
-		return false
-	}
-	switch key {
-	case ui.KeyUp:
-		h.walk(-1)
-		return true
-	case ui.KeyDown:
-		h.walk(1)
-		return true
-	case ui.KeyEnter:
-		h.enter()
-		return false
-	case ui.KeyLeft, ui.KeyRight, ui.KeyHome, ui.KeyEnd,
-		ui.KeyPageUp, ui.KeyPageDown, ui.KeyDelete, ui.KeyTab:
-		return true
-	}
-	return false
-}
-
-// paste is the first input of a line too, and the grid still shows the prompt.
-func (h *consoleHost) paste(transfer.Data) bool {
-	h.capturePrompt()
-	return false
-}
-
-// enter records the line the shell is about to run.
-func (h *consoleHost) enter() {
-	line, ok := h.typed()
-	if ok {
-		h.history.remember(line)
-	}
-	h.lineStart = true
-	h.prompt = ""
-}
-
-// walk replaces the input line with the history entry delta steps away. The
-// shell has no line editor to do it, so the console kills the line (, which
-// the tty handles) and types the entry, leaving it to be edited and entered.
-func (h *consoleHost) walk(delta int) {
-	onScreen, ok := h.typed()
-	if !ok {
-		return
-	}
-	line, ok := h.history.step(delta, onScreen)
-	if !ok {
-		return
-	}
-	h.screen.Send([]byte("\x15" + line))
-}
-
-// lastGridLine returns the lowest line of the grid's text that holds anything,
-// the prompt and the line being typed: the terminal joins the rows a long line
-// wrapped over, so this is the whole line even when it took two rows.
-func lastGridLine(text string) string {
-	for i := len(text); i > 0; {
-		start := strings.LastIndexByte(text[:i-1], '\n') + 1
-		line := text[start:i]
-		if strings.TrimSpace(line) != "" {
-			return line
-		}
-		i = start - 1
-		if i < 0 {
-			break
-		}
-	}
-	return ""
 }
 
 // consoleKey says what the console would be attached to; a change of key means
@@ -361,7 +145,7 @@ func (vm *ViewModel) consoleHint(session core.Session) string {
 		if vm.ConsoleTab == ConsoleADB {
 			return "已连接 " + session.Serial + " · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）· ↑/↓ 翻历史命令"
 		}
-		return "已连接 " + session.Serial + " · 命令直接在该设备的 shell 中执行 · 长命令按窗口宽度换行 · ↑/↓ 翻历史命令"
+		return "已连接 " + session.Serial + " · 命令直接在该设备的 shell 中执行 · 比面板宽的命令会被设备端左右滚动"
 	}
 	return "设备未连接 · 可在此查看提示，输入的命令不会执行"
 }
@@ -372,22 +156,17 @@ func (vm *ViewModel) newConsole(profile core.Profile, session core.Session) (*co
 	connected := consoleKey(session, vm.ConsoleTab) != "idle" && !vm.Demo
 	if connected && vm.ConsoleTab == ConsoleShell {
 		if adbPath := vm.Manager.Tools().FindToolPath(core.ToolADB, vm.Locate); adbPath != "" {
-			// The shell runs without its line editor: mksh's scrolls a line
-			// wider than the pane sideways and marks the cut with "<", while the
-			// tty echoes it and wraps. adb needs -t, twice so it forces a remote
-			// terminal, or that shell runs non-interactively. The history the
-			// editor took with it comes from the console itself.
-			host := &consoleHost{history: vm.shellHistoryFor(profile.ID)}
+			// The shell runs as adb runs it, with its own line editor: the
+			// history, the completion and the cursor keys are the editor's, and
+			// a command wider than the pane is scrolled by it, not wrapped.
+			// Faking either of those in the app was worse in practice than the
+			// editor itself (docs/ui-and-console.md §5.6).
 			term, err := newTerminal(terminal.Options{
-				Command: []string{adbPath, "-s", session.Serial, "shell", "-t", "-t", deviceShellPath, "+o", "emacs"},
+				Command: []string{adbPath, "-s", session.Serial, "shell"},
 				Theme:   consoleTheme(),
-				OnKey:   host.keys,
-				OnPaste: host.paste,
 			})
 			if err == nil {
-				host.term = term
-				host.screen = term
-				return host, nil
+				return &consoleHost{term: term}, nil
 			}
 		}
 	}

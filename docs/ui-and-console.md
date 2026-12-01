@@ -271,36 +271,20 @@ view.OnUnmount(func() { vm.unmountedConsole(device, mode) })
 
 **关闭不在渲染线程上做**：`dropConsoleKey` 把 `closeConsole(host)` 丢给 goroutine，因为关一个终端等于杀它背后的 `adb shell`，Windows 上是一次 `taskkill /T /F`（实测约 0.8 秒）。第一版在 `OnUnmount` 里同步关，于是"离开终端页签"和"从设备页跳到别的页面"都会卡一下。`CloseConsoles` 反过来必须等：退出应用时同步关完再退，否则 adb shell 会变成孤儿进程。`TestLeavingTheTerminalTabDoesNotWaitForItsProcess`、`TestQuittingTheAppWaitsForTheConsoles`、`TestSwitchingConsoleTabsKeepsEachSide`、`TestSwitchingConsoleTabsDropsNothingOnUnmount`、`TestLeavingTheTerminalTabClosesBothConsoles` 各钉一半。
 
-### 5.6 长命令折行与命令历史：为什么关掉设备端的行编辑
+### 5.6 不折行是对的：把行编辑器还给设备
 
-**症状。** 在「设备 Shell」里敲或粘一条比面板宽的命令，屏幕上只占一行、行首从单词中间开始，最右一列有个 `<`；`\` 续行的多行命令还会留下一段错位残影。提示符前的 `127|` / `130|` 也不是本应用画的——设备端 `/system/etc/mkshrc` 的 PS1 在上一命令退出码非 0 时会加 `<code>|`。
+**症状。** 在「设备 Shell」里敲或粘一条比面板宽的命令，屏幕上只占一行、行首从单词中间开始，最右一列有个 `<`。
 
-**实测（用 ConPTY 起 `adb shell`，133 列，抓原始字节）：**
+**实测（用 ConPTY 起 `adb shell`，133 列，抓原始字节）：** 那是设备端 `mksh` 的**行编辑器**在横向滚动自己的一行，末尾的 `<` 是它的截断标记——换成固定的单行 PS1 也一样，所以既不是我们的 VT、也不是提示符宽度算错。FinalShell 那张图能折行，是因为它连的是 Debian 上的 bash（readline 会折行）。
 
-1. **mksh 的行编辑器不折行，只横向滚动。** 一条 200 字符的命令被它用 `\r` + 回退符反复重画一个窗口，行尾打 `<`；把 PS1 换成固定的单行提示符也一样，所以不是提示符宽度算错、也不是我们的 VT。**这也是「为什么别的终端能换行」的原因**：FinalShell 那张图连的是 Debian 上的 bash，bash（readline）折行；mksh 不折。
-2. 关掉行编辑（`sh +o emacs`）后，回显交给 tty：同一条命令按窗口宽度**折成多行**，没有 `<`。回退、`^C`、`$?` 提示符都正常。
-3. **必须给 adb `-t`（写两次以强制）**：`adb shell <命令>` 不带 `-t` 时 adb 不申请远端 PTY，那个 shell 是非交互的、没有提示符——**这就是「关掉行编辑」第一次得到一块空白终端的原因**。
-4. **行编辑器同时也带走了历史**：关掉之后 ↑/↓ 没有任何东西可翻。历史是 mksh 的行编辑器提供的，不是内核。
-5. **关掉编辑器后 tty 仍在 canonical 模式**：`^U`（VKILL）能清掉整行且**不留残影**（实测 `echo AB` + `^U` + `echo CD` + 回车：只有 `CD` 执行，屏幕上没有 `^U` 的痕迹），`\x7f` 退格照常。
+**试过的两条路，都退回来了：**
 
-**做法：** 设备 Shell 用
+1. **关掉行编辑器**（`adb shell -t -t /system/bin/sh +o emacs`）：tty 接管回显，长命令确实按窗口宽度折行、没有 `<`。代价是历史、Tab 补全、行内光标一起没了——它们都是行编辑器的功能，不是内核的。
+2. **历史由应用自己做**：`Enter` 时从终端网格读回「提示符之后的整行」，`↑/↓` 时发 `\x15`（canonical 模式的清行）再加那条命令。折行与历史确实能共存，但实际用起来比原来差：命令边界靠猜（提示符抓取 + `$ ` / `# ` 兜底），`\` 续行的多行命令记不住，当前行超过一屏时清行留残影，最要命的是**全屏程序（`vi` 之类）里方向键只能吞掉**。
 
-```
-adb -s <serial> shell -t -t /system/bin/sh +o emacs
-```
+**结论：设备 Shell 就用 `adb -s <serial> shell` 原样启动**，行编辑器、历史、补全、行内光标都归设备端；比面板宽的命令由它自己左右滚动，那是 `mksh` 的行为，不是我们的 bug。提示行因此只说明「比面板宽的命令会被设备端左右滚动」，不再承诺折行。
 
-启动（`internal/app/terminal.go` 的 `deviceShellPath`），折行由 tty 回显 + 终端自身换行完成。
-
-**历史由控制台自己做**，所以折行与历史可以同时有（`consoleHost` 的 `shellHistory` / `keys` / `typed` / `walk`）：
-
-- **记什么**：`Enter` 时从网格读回「提示符之后的整行」。提示符在**这一行第一个键按下时**从网格抓一次（那时它还没被回显污染），所以命令里含 `$ ` 也不会切错；抓不到时（Enter 之后立刻粘贴）退回最后出现的 `$ ` / `# ` 切口（`promptTail`）。`terminal.Text()` 已经把软折行的行拼成一行，所以折成两屏的长命令也读得回来。
-- **↑/↓**：给终端发 `\x15`（清行）+ 那条历史命令，让 tty 把它打在提示符后面——用户还能继续编辑、回车执行。正在敲的那一行先存进 `draft`，翻回最新时还原。翻到两端再按不发任何字节。
-- **其它键**（左/右、Home/End、PageUp/PageDown、Delete、Tab）仍然吞掉：canonical 模式没有行内光标可言，Tab 也不会补全（会被当成字面制表符）。带修饰键的不吞，`Shift+PageUp` 这类滚动回看仍归终端。
-- **不越过全屏程序**：`vi` 之类占着屏幕时最后一行不是提示符，`typed()` 返回 false，方向键既不改行也不记录。
-
-**代价（如实记）：** Tab 补全与行内左右移动光标没有；历史只记单行命令（`\` 续行的两半都不记）；当前行已经长到超过一屏时，`^U` 的清行会留下残影（tty 的擦除只发 `\b`，不挪行）。ADR 见 `docs/architecture.md`「终端长命令换行」。
-
-**「ADB 命令」这一侧的历史同样由应用自己做。** 那个控制台不是真终端（`lineConsole`：每行一次 `adb shell <args>`，设备端没有 shell 会话），所以 ↑/↓ 由它自己解析 `\x1b[A` / `\x1b[B`：`history` 记住输入过的行（连续重复不记、上限 200），`cursor` 指向当前显示的那条，`len(history)` 表示用户正在打的那一行，走开前存进 `draft`、走回来再还原。回放要自己重画（`repaint`）：`\r` + `\x1b[K` 抹掉旧行，宽度超过一屏时按行数 `\x1b[NA` 上移、逐行清空（宽度取自 `terminal.Size()`，`lineConsole.cols`），否则短命令会留下长命令的尾巴。
+**「ADB 命令」这一侧的历史仍然是应用自己做的**，而且必须如此：那个控制台没有 shell 会话（`lineConsole`：每行一次 `adb shell <args>`），设备端根本不存在可翻的历史。它解析 `\x1b[A` / `\x1b[B`：`history` 记住输入过的行（连续重复不记、上限 200），`cursor` 指向当前显示的那条，`len(history)` 表示用户正在打的那一行，走开前存进 `draft`、走回来再还原。回放要自己重画（`repaint`）：`\r` + `\x1b[K` 抹掉旧行，宽度超过一屏时按行数 `\x1b[NA` 上移、逐行清空（宽度取自 `terminal.Size()`，`lineConsole.cols`），否则短命令会留下长命令的尾巴。
 
 ## 6. 提示与错误
 
