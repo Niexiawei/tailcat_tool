@@ -336,6 +336,13 @@ type lineConsole struct {
 	history []string
 	cursor  int
 	draft   string
+	// pending holds the rows already entered that continue on the next one: each
+	// still ends in the backslash that continued it, so a repaint draws them as
+	// they were typed. The line being typed follows them.
+	pending []string
+	// lastCR remembers a carriage return so the line feed after it is the same
+	// Enter: a pasted Windows line ending must not run an empty command.
+	lastCR bool
 	// cols reports the terminal's width, so a recalled line of two rows is
 	// erased whole. Nil means the 80 columns a terminal starts at.
 	cols func() int
@@ -344,6 +351,24 @@ type lineConsole struct {
 // linePrompt is what the console prints before the line, in one place so a
 // repaint reproduces it.
 const linePrompt = "$ "
+
+// continuationPrompt stands in for linePrompt while a command continues on the
+// next row: the user ended the row with a backslash.
+const continuationPrompt = "> "
+
+// continuesLine reports whether a row continues on the next one, and returns it
+// without the backslash that says so. Only an odd run of trailing backslashes
+// continues: `\\` is one literal backslash, as in a shell.
+func continuesLine(row string) (string, bool) {
+	n := 0
+	for i := len(row) - 1; i >= 0 && row[i] == '\\'; i-- {
+		n++
+	}
+	if n%2 == 0 {
+		return row, false
+	}
+	return row[:len(row)-1], true
+}
 
 // newLineConsole starts a console with its banner and prompt on screen.
 func newLineConsole(banner string, onLine func(string)) *lineConsole {
@@ -363,8 +388,30 @@ func (s *lineConsole) push(text string) {
 	s.mu.Unlock()
 }
 
-// prompt prints the input prompt.
-func (s *lineConsole) prompt() { s.push("\r\n" + linePrompt) }
+// prompt prints the input prompt: `> ` while a command continues on the next
+// row, `$ ` otherwise.
+func (s *lineConsole) prompt() {
+	s.mu.Lock()
+	p := linePrompt
+	if len(s.pending) > 0 {
+		p = continuationPrompt
+	}
+	s.mu.Unlock()
+	s.push("\r\n" + p)
+}
+
+// composedLocked is the command the console holds: the finished rows with the
+// backslash that continued each removed, then the row being typed. That is
+// what a shell makes of `\` + a newline, and what the history keeps.
+func (s *lineConsole) composedLocked() string {
+	var b strings.Builder
+	for _, row := range s.pending {
+		trimmed, _ := continuesLine(row)
+		b.WriteString(trimmed)
+	}
+	b.WriteString(string(s.line))
+	return b.String()
+}
 
 // clearScreen wipes the screen and its scrollback, and puts the prompt back at
 // the top.
@@ -420,8 +467,25 @@ func (s *lineConsole) Write(p []byte) (int, error) {
 			s.esc = true
 		case b == '\r' || b == '\n':
 			s.mu.Lock()
-			line := string(s.line)
+			if b == '\n' && s.lastCR { // a CRLF is one Enter
+				s.lastCR = false
+				s.mu.Unlock()
+				continue
+			}
+			s.lastCR = b == '\r'
+			row := string(s.line)
+			if _, cont := continuesLine(row); cont {
+				// The row goes on: nothing runs yet, and the history waits for the
+				// whole command.
+				s.line = nil
+				s.pending = append(s.pending, row)
+				s.mu.Unlock()
+				s.prompt()
+				continue
+			}
+			line := s.composedLocked()
 			s.line = nil
+			s.pending = nil
 			s.rememberLocked(line)
 			s.mu.Unlock()
 			s.push("\r\n")
@@ -429,17 +493,21 @@ func (s *lineConsole) Write(p []byte) (int, error) {
 				s.onLine(line)
 			}
 		case b == 0x7f || b == 0x08:
+			s.lastCR = false
 			if s.backspace() {
 				s.push("\b \b")
 			}
 		case b == 0x03:
 			s.mu.Lock()
+			s.lastCR = false
 			s.line = nil
+			s.pending = nil
 			s.mu.Unlock()
 			s.push("^C")
 			s.prompt()
 		case b >= 0x20:
 			s.mu.Lock()
+			s.lastCR = false
 			s.line = append(s.line, b)
 			s.mu.Unlock()
 			s.push(string(b))

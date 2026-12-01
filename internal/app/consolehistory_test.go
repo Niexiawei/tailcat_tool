@@ -111,6 +111,91 @@ func TestADBConsoleDoesNotRepeatACommandInHistory(t *testing.T) {
 	}
 }
 
+func TestADBConsoleJoinsABackslashContinuedCommand(t *testing.T) {
+	var ran []string
+	console := newLineConsole("", func(line string) { ran = append(ran, line) })
+	drainLines(t, console)
+
+	typed(console, `shell curl https://example.com/api \`)
+	typed(console, "\r")
+	if len(ran) != 0 {
+		t.Fatalf("a continued line ran: %v", ran)
+	}
+	if out := drainLines(t, console); !strings.Contains(out, "> ") {
+		t.Fatalf("out = %q, want the continuation prompt", out)
+	}
+	typed(console, `--header 'DNT: 1'`+"\r")
+	want := `shell curl https://example.com/api --header 'DNT: 1'`
+	if len(ran) != 1 || ran[0] != want {
+		t.Fatalf("ran = %v, want one joined command %q", ran, want)
+	}
+	if len(console.history) != 1 || console.history[0] != want {
+		t.Fatalf("history = %v, want one entry for the joined command", console.history)
+	}
+}
+
+func TestADBConsoleTreatsCRLFAsOneEnter(t *testing.T) {
+	var ran []string
+	console := newLineConsole("", func(line string) { ran = append(ran, line) })
+	drainLines(t, console)
+
+	typed(console, "shell ls\r\n")
+	if len(ran) != 1 || ran[0] != "shell ls" {
+		t.Fatalf("ran = %v, want one command: CRLF is one Enter, not two", ran)
+	}
+}
+
+func TestADBConsoleRunsAPastedMultiLineCommandOnce(t *testing.T) {
+	var ran []string
+	console := newLineConsole("", func(line string) { ran = append(ran, line) })
+	drainLines(t, console)
+
+	// One paste, Windows line endings, every row continued with a backslash.
+	typed(console, "shell curl https://example.com \\\r\n"+
+		`--header 'DNT: 1' \`+"\r\n"+
+		`--data-raw '{"a":"b"}'`+"\r\n")
+	want := `shell curl https://example.com --header 'DNT: 1' --data-raw '{"a":"b"}'`
+	if len(ran) != 1 || ran[0] != want {
+		t.Fatalf("ran = %v, want the whole paste as one command %q", ran, want)
+	}
+}
+
+func TestADBConsoleStillRunsEachLineWithoutAContinuation(t *testing.T) {
+	var ran []string
+	console := newLineConsole("", func(line string) { ran = append(ran, line) })
+	drainLines(t, console)
+
+	typed(console, "shell ls\r\nshell pwd\r\n")
+	if len(ran) != 2 || ran[0] != "shell ls" || ran[1] != "shell pwd" {
+		t.Fatalf("ran = %v, want one command per line without a continuation", ran)
+	}
+}
+
+func TestADBConsoleRunsALineEndingInALiteralBackslash(t *testing.T) {
+	var ran []string
+	console := newLineConsole("", func(line string) { ran = append(ran, line) })
+	drainLines(t, console)
+
+	// `\\` is one literal backslash: the line is complete, not continued.
+	typed(console, `shell echo a\\`+"\r")
+	if len(ran) != 1 || ran[0] != `shell echo a\\` {
+		t.Fatalf("ran = %v, want the line run as written", ran)
+	}
+}
+
+func TestADBConsoleRunsALineWithATrailingSpace(t *testing.T) {
+	var ran []string
+	console := newLineConsole("", func(line string) { ran = append(ran, line) })
+	drainLines(t, console)
+
+	// A space after the backslash means the backslash escapes nothing here: the
+	// console must not wait for another row.
+	typed(console, "shell ls \\ \r")
+	if len(ran) != 1 {
+		t.Fatalf("ran = %v, want the line run: only a trailing backslash continues", ran)
+	}
+}
+
 func TestTheADBConsoleHintNamesTheHistory(t *testing.T) {
 	vm := newTestViewModel(t)
 	vm.ConsoleTab = ConsoleADB
