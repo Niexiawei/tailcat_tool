@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -237,12 +238,14 @@ func TestADBConsoleErrorPathCompletes(t *testing.T) {
 }
 
 func TestADBConsolePassesAShellCommandToTheDeviceVerbatim(t *testing.T) {
-	vm, calls := newRunnerViewModel(t, func(c core.Command) (core.Result, error) {
+	var lastArgs []string
+	vm, _ := newRunnerViewModel(t, func(c core.Command) (core.Result, error) {
 		for _, arg := range c.Args {
 			if arg == "get-state" {
 				return core.Result{Output: "device\n"}, nil
 			}
 		}
+		lastArgs = c.Args
 		return core.Result{Output: "ok\n"}, nil
 	})
 	profile := vm.Manager.Profiles()[0]
@@ -263,10 +266,11 @@ func TestADBConsolePassesAShellCommandToTheDeviceVerbatim(t *testing.T) {
 	}
 	readConsole(t, console)
 
-	ran := calls()
-	last := ran[len(ran)-1]
-	if !strings.Contains(last, line) {
-		t.Fatalf("the last adb call was %q, want the shell command as written", last)
+	// The argv, not the line joined back together: splitting the words here and
+	// letting adb re-join them also read the same, and threw the quotes away.
+	want := []string{"-s", vm.Manager.Session(profile.ID).Serial, "shell", `curl --header 'DNT: 1' https://example.com/a?b=1`}
+	if !slices.Equal(lastArgs, want) {
+		t.Fatalf("args = %q, want %q", lastArgs, want)
 	}
 }
 
