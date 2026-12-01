@@ -281,14 +281,6 @@ func (vm *ViewModel) dropConsoles(device uuid.UUID) {
 	}
 }
 
-// dropEveryConsole closes every console, off the render thread: a setting that
-// changes how a console starts closes them, so the next visit takes the new one.
-func (vm *ViewModel) dropEveryConsole() {
-	for key := range vm.consoles {
-		vm.dropConsoleKey(key)
-	}
-}
-
 // keepConsolesOf drops every console another device owns: the page shows one
 // device, and only its consoles are ones a user can come back to.
 func (vm *ViewModel) keepConsolesOf(device uuid.UUID) {

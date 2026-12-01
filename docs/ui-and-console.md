@@ -219,8 +219,16 @@ ui.Column(c).Fill().Padding(sidebar.HeaderHeight(c), Space(2), 0, Space(2)).Chil
 
 | 模式 | 实现 | 用途 |
 |---|---|---|
-| 设备 Shell（`ConsoleShell`） | `terminal.Options{Command: []string{adb, "-s", serial, "shell"}}` | 真正的交互式 shell：提示符、配色、全屏程序都正常 |
-| ADB 命令（`ConsoleADB`） | `terminal.Options{Conn: lineConsole}` | 按行执行任意 adb 子命令（`pull` / `push` / `install` / `shell …`），UI 没做按钮的命令也能用 |
+| 设备 Shell（`ConsoleShell`） | `terminal.Options{Command: []string{adb, "-s", serial, "shell"}}` | 真正的交互式 shell：提示符、配色、全屏程序都正常，**行编辑器也归设备端**（↑/↓ 历史、Tab 补全、行内光标，见 §5.5） |
+| ADB 命令（`ConsoleADB`） | `terminal.Options{Conn: lineConsole}` | 按行执行任意 adb 子命令（`pull` / `push` / `install` / `shell …`），UI 没做按钮的命令也能用；↑/↓ 历史、`clear` 清屏由 `lineConsole` 自己实现（§5.6） |
+
+控制台上方那行灰字由 `consoleHint` 按模式与连接状态给出，是用户在页面上唯一能看到的「这个控制台能干什么」：
+
+- 设备 Shell，已连接：`已连接 <serial> · 命令直接在该设备的 shell 中执行 · 比面板宽的命令会被设备端左右滚动`；
+- ADB 命令，已连接：`已连接 <serial> · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）· ↑/↓ 翻历史命令 · clear 清屏`；
+- 未连接：`设备未连接 · 可在此查看提示，输入的命令不会执行`。
+
+它和终端在**同一次绘制**里（`consoleView` 先画 `consoleHeader`、再画终端），所以终端库加载失败时这行提示仍在，下面才是「终端不可用：…」。
 
 ADB 命令模式每一行都走 `Manager.RunADB(ctx, id, args, timeout)`：
 
@@ -242,7 +250,7 @@ func (m *Manager) RunADB(ctx context.Context, id uuid.UUID, args []string, timeo
 - 启动即在终端里打印「设备未连接」+ 一句说明；
 - **本地回显**你敲的字符（对端不是真 shell，没人替你回显）；
 - 回车时**不执行**，只打印「设备未连接」并弹错误提示；
-- 转义序列（方向键、功能键）用状态机吞掉，不会把 `[A` 当文字显示；
+- 方向键走的是**自己的历史**（§5.6）：未连接时历史是空的，按了没有反应，但不会把 `[A` 当文字显示；功能键、Home/End 这类转义序列由状态机丢弃；
 - 支持退格与 Ctrl-C。
 
 ### 5.4 控制台的生命周期
@@ -271,7 +279,7 @@ view.OnUnmount(func() { vm.unmountedConsole(device, mode) })
 
 **关闭不在渲染线程上做**：`dropConsoleKey` 把 `closeConsole(host)` 丢给 goroutine，因为关一个终端等于杀它背后的 `adb shell`，Windows 上是一次 `taskkill /T /F`（实测约 0.8 秒）。第一版在 `OnUnmount` 里同步关，于是"离开终端页签"和"从设备页跳到别的页面"都会卡一下。`CloseConsoles` 反过来必须等：退出应用时同步关完再退，否则 adb shell 会变成孤儿进程。`TestLeavingTheTerminalTabDoesNotWaitForItsProcess`、`TestQuittingTheAppWaitsForTheConsoles`、`TestSwitchingConsoleTabsKeepsEachSide`、`TestSwitchingConsoleTabsDropsNothingOnUnmount`、`TestLeavingTheTerminalTabClosesBothConsoles` 各钉一半。
 
-### 5.6 不折行是对的：把行编辑器还给设备
+### 5.5 长命令不折行：行编辑器归设备端
 
 **症状。** 在「设备 Shell」里敲或粘一条比面板宽的命令，屏幕上只占一行、行首从单词中间开始，最右一列有个 `<`。
 
@@ -284,11 +292,19 @@ view.OnUnmount(func() { vm.unmountedConsole(device, mode) })
 
 **结论：设备 Shell 就用 `adb -s <serial> shell` 原样启动**，行编辑器、历史、补全、行内光标都归设备端；比面板宽的命令由它自己左右滚动，那是 `mksh` 的行为，不是我们的 bug。提示行因此只说明「比面板宽的命令会被设备端左右滚动」，不再承诺折行。
 
-**「ADB 命令」这一侧的历史仍然是应用自己做的**，而且必须如此：那个控制台没有 shell 会话（`lineConsole`：每行一次 `adb shell <args>`），设备端根本不存在可翻的历史。它解析 `\x1b[A` / `\x1b[B`：`history` 记住输入过的行（连续重复不记、上限 200），`cursor` 指向当前显示的那条，`len(history)` 表示用户正在打的那一行，走开前存进 `draft`、走回来再还原。
+### 5.6 「ADB 命令」自己的行编辑：历史、重画、`clear`
 
-回放要自己重画（`repaint(from, text)`）：**行数按「旧行」和「新行」里大的那个算**——一条折成五行、后来缩成一行的命令，如果只按新行算，屏上会剩下四条尾巴（用户报的就是这个）。做法是 `\r` 回到行首 → 按旧行数上移 → 逐行 `\x1b[K` 清空 → 回到第一行 → 打 `$ ` + 命令；宽度取自 `terminal.Size()`（`lineConsole.cols`）。行数按**显示格数**算（`displayCells`：中文这类 East Asian Wide 与全角字符算两格、组合附加符算零格、其余一格）——按字符数算会让一条中文路径少算一半行数，翻历史时留下残影（用户就是这么撞上的）。它只覆盖常用的宽字符区间，不查完整的 East Asian Width 表。
+那个控制台**不是真终端**：`lineConsole` 每行执行一次 `adb shell <args>`，设备端没有会话，所以既没有可翻的历史，也没有能接管 `clear` 的 shell。这三件事因此都在 `internal/app/terminal.go` 里。
 
-`clear`（也接受 `cls`）由控制台自己处理（`clearScreen`：`\x1b[3J\x1b[2J\x1b[H` + 提示符）：那个控制台没有 shell，没法让设备来清屏，而用户按 `clear` 想要的正是清屏。`shell clear` 这种真正的 adb 子命令不受影响。
+**历史（↑/↓）**：解析 `\x1b[A` / `\x1b[B`。`history` 记住输入过的行（连续重复不记，上限 200 条），`cursor` 是当前显示的那一条，`cursor == len(history)` 表示用户正在打的那一行；翻走之前把这一行存进 `draft`，翻回最新时还原。翻到两端不再发任何字节。
+
+**重画**：控制台自己画这一行，回放就得自己擦。`repaint(from, text)` **按「旧行」和「新行」里大的那个算行数**——一条折成五行的命令换成一行时，只按新行算就只擦掉最后一行，前面四行留在屏上。顺序是 `\r` 回行首 → 按旧行数上移 → 逐行 `\x1b[K` 清空 → 回到第一行 → 打 `$ ` + 命令；宽度取自 `terminal.Size()`（`lineConsole.cols`）。
+
+行数按**显示格数**算（`displayCells`）：East Asian Wide 与全角字符两格，组合附加符与格式字符零格，其余一格。按字符数算会把一条中文路径的行数少算一半，翻历史时留下残影。它覆盖的是常用的宽字符区间，不查完整的 East Asian Width 表。
+
+**`clear`**：整行是 `clear` 或 `cls` 时由控制台自己清屏（`clearScreen`：`\x1b[3J\x1b[2J\x1b[H` + 提示符，连滚屏一起清）。没有 shell 可以把 `clear` 交出去，而用户敲它想要的正是清屏；`shell clear` 这种真正的 adb 子命令不受影响。
+
+`TestADBConsoleRepaintsTheWholeWrappedLine`、`TestADBConsoleRepaintsAWrappedChineseLine`、`TestLineRowsCountsCellsNotCharacters`、`TestADBConsoleClearsItsScreen` 各钉一条。
 
 ## 6. 提示与错误
 
@@ -460,6 +476,9 @@ type Problem struct { Kind ProblemKind; Title, Detail, Path string; Continue boo
 | `TrackScroll` 挂在不是滚动容器的元素上 | `MaxY` 一直是 0，跟随尾部失效 | `TrackScroll` 只接管 `Scroll`/`List` 这类容器；`TextAreaBuffer` 自带 `flagScrollY`，实测可用，但换控件时要重新确认 |
 | `mygo.RunOnMain` 请求重绘 | 命令协程被主线程卡住 | `Window.Invalidate()` |
 | 终端 `Write` 里再取同一把锁 | 自锁（敲字无反应） | 锁内只改状态，锁外 `push` |
+| 想让长命令折行，就去关设备端的行编辑器 | 折行有了，历史、Tab 补全、行内光标一起没了；应用再补一套历史（网格抓提示符 + `\x15` 注入）实测更差，最后整段退回 | 设备 Shell 原样 `adb shell`，行编辑归设备端（§5.5）；只有**没有 shell** 的「ADB 命令」才由 `lineConsole` 自己实现行编辑（§5.6） |
+| `lineConsole` 重画只按新命令算行数 | 一条折成五行的历史命令换成一行，屏上留下四行残影 | 按「旧行」和「新行」里大的那个算（`repaint(from, text)`） |
+| 行数用字符数估算 | 中文路径实际占两格一个字符，行数少算一半，翻历史照样留残影 | 用显示格数（`displayCells`：宽字符两格、组合附加符零格） |
 | 用真终端写视图测试 | CI 需要下载 libghostty-vt | 视图测试里不打开终端页，或把 `newTerminal` 换掉 |
 
 ## 11. 测试手法
@@ -478,7 +497,8 @@ type Problem struct { Kind ProblemKind; Title, Detail, Path string; Continue boo
 | 日志时间线 | 纯函数 `deviceTimeline` / `logText` 断言行序；视图只断言 `logState(id).text` 与空态文案 |
 | 锁不被占用 | 注入阻塞 `Recorder`，断言 `Session()` 在 1 秒内返回 |
 | 行不被拉伸 | 三个设备名 `Find` 出的 `Y` 间距 < 70（旧布局是 201） |
-| 未连接终端 | `lineConsole` 单测：banner、回显、回车回调、转义序列吞掉 |
+| 未连接终端 | `lineConsole` 单测：banner、回显、回车回调、方向键走历史而其余转义序列被丢弃 |
+| 「ADB 命令」的行编辑 | 直接对 `lineConsole` 喂字节：`\x1b[A` / `\x1b[B` 翻历史（含 `draft` 还原、两端不越界）、`clear` 清屏、重画清空的行数（含中文宽字符） |
 | 动作顺序 | `Find("添加设备")`/`Find("临时连接")`/`Find("测试全部设备")` 的 `X` 递增 |
 | 对话框关闭动画 | 打开 → 关闭 → `Advance(20ms) + Frame()` 十次，任何跨帧持有 Element 的绘制回调都会 panic（`TestDialogsCloseWithoutPanic`） |
 | 截断文本有全文提示 | `Tester.Move` 到该元素中心 → `Advance(1500ms)` → `Frame()`，断言 `AccessByRole(ui.RoleTooltip, 全文)`；悬停前断言同一查询为空 |
