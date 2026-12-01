@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Niexiawei/tailcat-tool/internal/core"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -143,7 +144,7 @@ func (h *consoleHost) exited() bool {
 func (vm *ViewModel) consoleHint(session core.Session) string {
 	if session.State == core.StateOnline && session.Serial != "" {
 		if vm.ConsoleTab == ConsoleADB {
-			return "已连接 " + session.Serial + " · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）· ↑/↓ 翻历史命令"
+			return "已连接 " + session.Serial + " · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）· ↑/↓ 翻历史命令 · clear 清屏"
 		}
 		return "已连接 " + session.Serial + " · 命令直接在该设备的 shell 中执行 · 比面板宽的命令会被设备端左右滚动"
 	}
@@ -209,6 +210,12 @@ func (vm *ViewModel) idleLineHandler(lines *lineConsole) func(string) {
 
 // runADBLine runs one adb command for the console and prints its output.
 func (vm *ViewModel) runADBLine(profile core.Profile, session core.Session, lines *lineConsole, line string) {
+	// clear is a shell command, and this console has no shell: the user means
+	// "wipe the screen", which is the one thing it cannot ask adb for.
+	if cmd := strings.TrimSpace(line); cmd == "clear" || cmd == "cls" {
+		lines.clearScreen()
+		return
+	}
 	args := strings.Fields(line)
 	if len(args) == 0 {
 		lines.prompt()
@@ -367,6 +374,10 @@ func (s *lineConsole) push(text string) {
 // prompt prints the input prompt.
 func (s *lineConsole) prompt() { s.push("\r\n" + linePrompt) }
 
+// clearScreen wipes the screen and its scrollback, and puts the prompt back at
+// the top.
+func (s *lineConsole) clearScreen() { s.push("\x1b[3J\x1b[2J\x1b[H" + linePrompt) }
+
 // Read hands the queued output to the terminal.
 func (s *lineConsole) Read(p []byte) (int, error) {
 	s.mu.Lock()
@@ -471,6 +482,7 @@ func (s *lineConsole) recall(delta int) {
 		s.draft = string(s.line)
 	}
 	s.cursor = next
+	from := string(s.line)
 	if next == len(s.history) {
 		s.line = []byte(s.draft)
 	} else {
@@ -478,24 +490,25 @@ func (s *lineConsole) recall(delta int) {
 	}
 	text := string(s.line)
 	s.mu.Unlock()
-	s.repaint(text)
+	s.repaint(from, text)
 }
 
-// repaint replaces the prompt line with the text, erasing every row it covers:
-// the console owns this line, so a recalled command must not leave the tail of
-// the one it replaced behind.
-func (s *lineConsole) repaint(text string) {
+// repaint replaces the prompt line with the text, erasing every row the old line
+// took: the console owns this line, so recalling a short command over a long one
+// that wrapped must not leave that one's tail behind.
+func (s *lineConsole) repaint(from, text string) {
 	width := 80
 	if s.cols != nil {
 		if cols := s.cols(); cols > 1 {
 			width = cols
 		}
 	}
-	rows := (len(linePrompt) + len(text) + width - 1) / width
+	before, after := lineRows(from, width), lineRows(text, width)
+	rows := max(before, after)
 	var b strings.Builder
 	b.WriteString("\r")
-	if rows > 1 {
-		fmt.Fprintf(&b, "\x1b[%dA", rows-1)
+	if before > 1 {
+		fmt.Fprintf(&b, "\x1b[%dA", before-1)
 	}
 	for i := range rows {
 		b.WriteString("\x1b[K")
@@ -508,6 +521,13 @@ func (s *lineConsole) repaint(text string) {
 	}
 	b.WriteString("\r" + linePrompt + text)
 	s.push(b.String())
+}
+
+// lineRows is how many rows of a pane width columns wide the prompt and text
+// take. It counts characters, not cells: a command of double-width ones can
+// leave a row of itself behind.
+func lineRows(text string, width int) int {
+	return (utf8.RuneCountInString(linePrompt) + utf8.RuneCountInString(text) + width - 1) / width
 }
 
 // backspace drops the last byte, reporting whether anything was removed.

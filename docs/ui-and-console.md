@@ -284,7 +284,11 @@ view.OnUnmount(func() { vm.unmountedConsole(device, mode) })
 
 **结论：设备 Shell 就用 `adb -s <serial> shell` 原样启动**，行编辑器、历史、补全、行内光标都归设备端；比面板宽的命令由它自己左右滚动，那是 `mksh` 的行为，不是我们的 bug。提示行因此只说明「比面板宽的命令会被设备端左右滚动」，不再承诺折行。
 
-**「ADB 命令」这一侧的历史仍然是应用自己做的**，而且必须如此：那个控制台没有 shell 会话（`lineConsole`：每行一次 `adb shell <args>`），设备端根本不存在可翻的历史。它解析 `\x1b[A` / `\x1b[B`：`history` 记住输入过的行（连续重复不记、上限 200），`cursor` 指向当前显示的那条，`len(history)` 表示用户正在打的那一行，走开前存进 `draft`、走回来再还原。回放要自己重画（`repaint`）：`\r` + `\x1b[K` 抹掉旧行，宽度超过一屏时按行数 `\x1b[NA` 上移、逐行清空（宽度取自 `terminal.Size()`，`lineConsole.cols`），否则短命令会留下长命令的尾巴。
+**「ADB 命令」这一侧的历史仍然是应用自己做的**，而且必须如此：那个控制台没有 shell 会话（`lineConsole`：每行一次 `adb shell <args>`），设备端根本不存在可翻的历史。它解析 `\x1b[A` / `\x1b[B`：`history` 记住输入过的行（连续重复不记、上限 200），`cursor` 指向当前显示的那条，`len(history)` 表示用户正在打的那一行，走开前存进 `draft`、走回来再还原。
+
+回放要自己重画（`repaint(from, text)`）：**行数按「旧行」和「新行」里大的那个算**——一条折成五行、后来缩成一行的命令，如果只按新行算，屏上会剩下四条尾巴（用户报的就是这个）。做法是 `\r` 回到行首 → 按旧行数上移 → 逐行 `\x1b[K` 清空 → 回到第一行 → 打 `$ ` + 命令；宽度取自 `terminal.Size()`（`lineConsole.cols`）。行数用**字符数**估算，所以一条全是中文的宽字符命令可能留下一行残影。
+
+`clear`（也接受 `cls`）由控制台自己处理（`clearScreen`：`\x1b[3J\x1b[2J\x1b[H` + 提示符）：那个控制台没有 shell，没法让设备来清屏，而用户按 `clear` 想要的正是清屏。`shell clear` 这种真正的 adb 子命令不受影响。
 
 ## 6. 提示与错误
 
