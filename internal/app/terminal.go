@@ -144,7 +144,7 @@ func (h *consoleHost) exited() bool {
 func (vm *ViewModel) consoleHint(session core.Session) string {
 	if session.State == core.StateOnline && session.Serial != "" {
 		if vm.ConsoleTab == ConsoleADB {
-			return "已连接 " + session.Serial + " · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）· ↑/↓ 翻历史命令 · clear 清屏"
+			return "已连接 " + session.Serial + " · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）· 行尾的 \\ 表示下一行接着写 · ↑/↓ 翻历史命令 · clear 清屏"
 		}
 		return "已连接 " + session.Serial + " · 命令直接在该设备的 shell 中执行 · 比面板宽的命令会被设备端左右滚动"
 	}
@@ -172,7 +172,7 @@ func (vm *ViewModel) newConsole(profile core.Profile, session core.Session) (*co
 		}
 	}
 	if vm.ConsoleTab == ConsoleADB {
-		lines := newLineConsole("adb 命令 · 例如 shell ls /sdcard、pull /sdcard/a.mp4 .", nil)
+		lines := newLineConsole("adb 命令 · 例如 shell ls /sdcard、pull /sdcard/a.mp4 . · 设备上的命令以 shell 开头", nil)
 		// The command runs off the input path: a pull takes seconds, and
 		// the console must keep echoing while it does.
 		lines.onLine = func(line string) { go vm.runADBLine(profile, session, lines, line) }
@@ -216,7 +216,12 @@ func (vm *ViewModel) runADBLine(profile core.Profile, session core.Session, line
 		lines.clearScreen()
 		return
 	}
-	args := strings.Fields(line)
+	args, err := consoleCommand(line)
+	if err != nil {
+		lines.push("\r\n" + err.Error() + "\r\n")
+		lines.prompt()
+		return
+	}
 	if len(args) == 0 {
 		lines.prompt()
 		return
@@ -229,6 +234,9 @@ func (vm *ViewModel) runADBLine(profile core.Profile, session core.Session, line
 	output, err := vm.Manager.RunADB(context.Background(), profile.ID, args, 2*time.Minute)
 	if err != nil {
 		lines.push("\r\n" + err.Error() + "\r\n")
+		if !core.IsADBSubcommand(args[0]) {
+			lines.push(shellHint + "\r\n")
+		}
 		lines.prompt()
 		vm.Fail(err)
 		return
@@ -336,6 +344,13 @@ type lineConsole struct {
 	history []string
 	cursor  int
 	draft   string
+	// pending holds the rows already entered that continue on the next one: each
+	// still ends in the backslash that continued it, so a repaint draws them as
+	// they were typed. The line being typed follows them.
+	pending []string
+	// lastCR remembers a carriage return so the line feed after it is the same
+	// Enter: a pasted Windows line ending must not run an empty command.
+	lastCR bool
 	// cols reports the terminal's width, so a recalled line of two rows is
 	// erased whole. Nil means the 80 columns a terminal starts at.
 	cols func() int
@@ -344,6 +359,28 @@ type lineConsole struct {
 // linePrompt is what the console prints before the line, in one place so a
 // repaint reproduces it.
 const linePrompt = "$ "
+
+// shellHint follows a command adb did not recognise: the user almost always
+// meant to run it on the device.
+const shellHint = "提示：设备上的命令要写在 shell 后面，例如 shell curl https://example.com"
+
+// continuationPrompt stands in for linePrompt while a command continues on the
+// next row: the user ended the row with a backslash.
+const continuationPrompt = "> "
+
+// continuesLine reports whether a row continues on the next one, and returns it
+// without the backslash that says so. Only an odd run of trailing backslashes
+// continues: `\\` is one literal backslash, as in a shell.
+func continuesLine(row string) (string, bool) {
+	n := 0
+	for i := len(row) - 1; i >= 0 && row[i] == '\\'; i-- {
+		n++
+	}
+	if n%2 == 0 {
+		return row, false
+	}
+	return row[:len(row)-1], true
+}
 
 // newLineConsole starts a console with its banner and prompt on screen.
 func newLineConsole(banner string, onLine func(string)) *lineConsole {
@@ -363,8 +400,30 @@ func (s *lineConsole) push(text string) {
 	s.mu.Unlock()
 }
 
-// prompt prints the input prompt.
-func (s *lineConsole) prompt() { s.push("\r\n" + linePrompt) }
+// prompt prints the input prompt: `> ` while a command continues on the next
+// row, `$ ` otherwise.
+func (s *lineConsole) prompt() {
+	s.mu.Lock()
+	p := linePrompt
+	if len(s.pending) > 0 {
+		p = continuationPrompt
+	}
+	s.mu.Unlock()
+	s.push("\r\n" + p)
+}
+
+// composedLocked is the command the console holds: the finished rows with the
+// backslash that continued each removed, then the row being typed. That is
+// what a shell makes of `\` + a newline, and what the history keeps.
+func (s *lineConsole) composedLocked() string {
+	var b strings.Builder
+	for _, row := range s.pending {
+		trimmed, _ := continuesLine(row)
+		b.WriteString(trimmed)
+	}
+	b.WriteString(string(s.line))
+	return b.String()
+}
 
 // clearScreen wipes the screen and its scrollback, and puts the prompt back at
 // the top.
@@ -420,8 +479,25 @@ func (s *lineConsole) Write(p []byte) (int, error) {
 			s.esc = true
 		case b == '\r' || b == '\n':
 			s.mu.Lock()
-			line := string(s.line)
+			if b == '\n' && s.lastCR { // a CRLF is one Enter
+				s.lastCR = false
+				s.mu.Unlock()
+				continue
+			}
+			s.lastCR = b == '\r'
+			row := string(s.line)
+			if _, cont := continuesLine(row); cont {
+				// The row goes on: nothing runs yet, and the history waits for the
+				// whole command.
+				s.line = nil
+				s.pending = append(s.pending, row)
+				s.mu.Unlock()
+				s.prompt()
+				continue
+			}
+			line := s.composedLocked()
 			s.line = nil
+			s.pending = nil
 			s.rememberLocked(line)
 			s.mu.Unlock()
 			s.push("\r\n")
@@ -429,17 +505,21 @@ func (s *lineConsole) Write(p []byte) (int, error) {
 				s.onLine(line)
 			}
 		case b == 0x7f || b == 0x08:
+			s.lastCR = false
 			if s.backspace() {
 				s.push("\b \b")
 			}
 		case b == 0x03:
 			s.mu.Lock()
+			s.lastCR = false
 			s.line = nil
+			s.pending = nil
 			s.mu.Unlock()
 			s.push("^C")
 			s.prompt()
 		case b >= 0x20:
 			s.mu.Lock()
+			s.lastCR = false
 			s.line = append(s.line, b)
 			s.mu.Unlock()
 			s.push(string(b))
@@ -471,10 +551,14 @@ func (s *lineConsole) recall(delta int) {
 		return
 	}
 	if s.cursor == len(s.history) {
-		s.draft = string(s.line)
+		// Walking away from the line being typed keeps the whole command, the
+		// finished rows included, so coming back puts all of it on one row.
+		s.draft = s.composedLocked()
 	}
 	s.cursor = next
+	block := append([]string(nil), s.pending...)
 	from := string(s.line)
+	s.pending = nil
 	if next == len(s.history) {
 		s.line = []byte(s.draft)
 	} else {
@@ -482,25 +566,37 @@ func (s *lineConsole) recall(delta int) {
 	}
 	text := string(s.line)
 	s.mu.Unlock()
-	s.repaint(from, text)
+	s.repaint(block, from, text)
 }
 
-// repaint replaces the prompt line with the text, erasing every row the old line
-// took: the console owns this line, so recalling a short command over a long one
-// that wrapped must not leave that one's tail behind.
-func (s *lineConsole) repaint(from, text string) {
+// repaint replaces whatever the console draws for a command — the finished rows
+// of a continued command plus the row being typed — with one row holding text.
+// The console owns those rows, so recalling over a command that wrapped, or over
+// one that continued onto several rows, must erase every one of them. What is
+// drawn afterwards is always a single row: a history entry is one command.
+func (s *lineConsole) repaint(block []string, fromText, text string) {
 	width := 80
 	if s.cols != nil {
 		if cols := s.cols(); cols > 1 {
 			width = cols
 		}
 	}
-	before, after := lineRows(from, width), lineRows(text, width)
-	rows := max(before, after)
+	// Rows the old state took: each finished row of a continued command, then the
+	// row being typed under the last of its prompts.
+	lastPrompt, above := linePrompt, 0
+	for i, row := range block {
+		above += lineRowsWith(promptAt(i), row, width)
+		lastPrompt = continuationPrompt
+	}
+	last := lineRowsWith(lastPrompt, fromText, width)
+	rows := max(above+last, lineRowsWith(linePrompt, text, width))
 	var b strings.Builder
 	b.WriteString("\r")
-	if before > 1 {
-		fmt.Fprintf(&b, "\x1b[%dA", before-1)
+	if last > 1 {
+		fmt.Fprintf(&b, "\x1b[%dA", last-1)
+	}
+	if above > 0 {
+		fmt.Fprintf(&b, "\x1b[%dA", above)
 	}
 	for i := range rows {
 		b.WriteString("\x1b[K")
@@ -511,7 +607,8 @@ func (s *lineConsole) repaint(from, text string) {
 	if rows > 1 {
 		fmt.Fprintf(&b, "\r\x1b[%dA", rows-1)
 	}
-	b.WriteString("\r" + linePrompt + text)
+	b.WriteString("\r")
+	b.WriteString(linePrompt + text)
 	s.push(b.String())
 }
 
@@ -519,7 +616,22 @@ func (s *lineConsole) repaint(from, text string) {
 // take. Cells, not characters: a path of Chinese names takes two columns a
 // character, and counting it as one left a row of the old command behind.
 func lineRows(text string, width int) int {
-	return (displayCells(linePrompt) + displayCells(text) + width - 1) / width
+	return lineRowsWith(linePrompt, text, width)
+}
+
+// lineRowsWith is lineRows for any prompt: a continued row starts with `> `
+// instead of `$ `.
+func lineRowsWith(prompt, text string, width int) int {
+	return (displayCells(prompt) + displayCells(text) + width - 1) / width
+}
+
+// promptAt is the prompt before row i of a continued command: the first row
+// starts it, the ones after continue it.
+func promptAt(i int) string {
+	if i == 0 {
+		return linePrompt
+	}
+	return continuationPrompt
 }
 
 // displayCells is how many columns text takes in a grid of one cell a column:

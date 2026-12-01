@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -233,6 +234,97 @@ func TestADBConsoleErrorPathCompletes(t *testing.T) {
 	queued := vm.drainToasts()
 	if len(queued) != 1 || queued[0].Type != components.ToastError {
 		t.Fatalf("toasts = %+v", queued)
+	}
+}
+
+func TestADBConsolePassesAShellCommandToTheDeviceVerbatim(t *testing.T) {
+	var lastArgs []string
+	vm, _ := newRunnerViewModel(t, func(c core.Command) (core.Result, error) {
+		for _, arg := range c.Args {
+			if arg == "get-state" {
+				return core.Result{Output: "device\n"}, nil
+			}
+		}
+		lastArgs = c.Args
+		return core.Result{Output: "ok\n"}, nil
+	})
+	profile := vm.Manager.Profiles()[0]
+	if err := vm.Manager.Connect(context.Background(), profile.ID); err != nil {
+		t.Fatalf("Connect() error: %v", err)
+	}
+	defer vm.Manager.Disconnect(context.Background(), profile.ID)
+
+	console := newLineConsole("", nil)
+	console.onLine = func(line string) {
+		vm.runADBLine(profile, vm.Manager.Session(profile.ID), console, line)
+	}
+	defer console.Close()
+	readConsole(t, console)
+	line := `shell curl --header 'DNT: 1' https://example.com/a?b=1`
+	if _, err := console.Write([]byte(line + "\r")); err != nil {
+		t.Fatalf("Write() error: %v", err)
+	}
+	readConsole(t, console)
+
+	// The argv, not the line joined back together: splitting the words here and
+	// letting adb re-join them also read the same, and threw the quotes away.
+	want := []string{"-s", vm.Manager.Session(profile.ID).Serial, "shell", `curl --header 'DNT: 1' https://example.com/a?b=1`}
+	if !slices.Equal(lastArgs, want) {
+		t.Fatalf("args = %q, want %q", lastArgs, want)
+	}
+}
+
+func TestADBConsoleRefusesAnUnclosedQuote(t *testing.T) {
+	var ran []string
+	console := newLineConsole("", func(line string) { ran = append(ran, line) })
+	drainLines(t, console)
+
+	vm := newTestViewModel(t)
+	profile := vm.Manager.Profiles()[0]
+	vm.runADBLine(profile, vm.Manager.Session(profile.ID), console, `pull '/sdcard/a.mp4 .`)
+	out := drainLines(t, console)
+	if !strings.Contains(out, "引号没有闭合") {
+		t.Fatalf("out = %q, want the quote told apart instead of running it", out)
+	}
+	if len(ran) != 0 {
+		t.Fatalf("ran = %v, want nothing run", ran)
+	}
+}
+
+func TestADBConsolePointsAtTheShellPrefixWhenTheCommandFails(t *testing.T) {
+	vm, _ := newRunnerViewModel(t, func(c core.Command) (core.Result, error) {
+		for _, arg := range c.Args {
+			if arg == "get-state" {
+				return core.Result{Output: "device\n"}, nil
+			}
+		}
+		return core.Result{ExitCode: 1, Output: "adb.exe: unknown command curl"}, nil
+	})
+	profile := vm.Manager.Profiles()[0]
+	if err := vm.Manager.Connect(context.Background(), profile.ID); err != nil {
+		t.Fatalf("Connect() error: %v", err)
+	}
+	defer vm.Manager.Disconnect(context.Background(), profile.ID)
+
+	console := newLineConsole("", nil)
+	defer console.Close()
+	readConsole(t, console)
+	vm.runADBLine(profile, vm.Manager.Session(profile.ID), console, "curl https://example.com")
+	out := readConsole(t, console)
+	if !strings.Contains(out, "unknown command") || !strings.Contains(out, "shell curl") {
+		t.Fatalf("out = %q, want adb's error and the shell hint", out)
+	}
+	if queued := vm.drainToasts(); len(queued) != 1 {
+		t.Fatalf("toasts = %+v, want one for the failed command", queued)
+	}
+}
+
+func TestTheADBConsoleHintNamesTheContinuation(t *testing.T) {
+	vm := newTestViewModel(t)
+	vm.ConsoleTab = ConsoleADB
+	session := core.Session{State: core.StateOnline, Serial: "emulator-5554"}
+	if got := vm.consoleHint(session); !strings.Contains(got, `行尾的 \ 表示下一行接着写`) {
+		t.Fatalf("hint = %q, want it to say a trailing backslash continues the line", got)
 	}
 }
 

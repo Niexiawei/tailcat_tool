@@ -535,6 +535,7 @@ go test ./internal/compat/    # 第三方 API 契约
 | 聚合成员用扫描而不是索引 | `attentionForLocked` 在 `m.attention` 里找 `DeviceID` 或 `DeviceIDs` 命中的条目，不维护 `id → 首要 id` 的映射表 | 每次判断 O(attention 数)，最多几台设备，可忽略。换来没有第二份真相：`AckAttention`/`SwitchPort`/`pending` 判定都只删一处，不会漏（计划原本的映射表代价栏自己写着"容易漏"） |
 | 聚合的确认 | 不做额外的一次全局 `adb devices -l`：触发升级的那次探测本身就是全量输出（判它为何消失用的就是这份） | 少一次进程与一个可能的竞态。代价：两秒内两个用户在终端里各 `adb disconnect` 一台，会被合成一条 |
 | 干预弹窗每帧重建 | `AttentionDialog` 只要还有 attention 就每帧重建（`AttentionOpen` 置真），没有 attention 才不画 | MyGo 的视图是状态的函数：只画一帧的对话框下一帧就不存在了——曾经就是这样，弹窗一闪而过、按钮点不到（`TestAttentionAggregatedDialogOffersReconnectAll` 之前只断言首帧文本，看不出来）。代价：每帧重建的成本（一个对话框） |
+| 「ADB 命令」的续行与 `shell` 参数 | 续行在输入层（`lineConsole`）合成一条逻辑命令，历史一条逻辑命令一条记录；第一个词是 `shell` 时，它后面整段原文作为**一个**参数交给 adb，**不**逐词加引号 | 引号、通配符、重定向的解释权归设备端 shell，与本应用无关。代价：我们不再对 `shell` 之后的内容做任何词法处理（`"a\"b"` 这类写法只能改用单引号），换来一条不用维护、也不会在某个字符上出错的转义规则——逐词加引号的方案等于在本机重写设备的词法，且会顺手改掉用户写的通配与重定向。非 `shell` 子命令才切词，且反斜杠不转义：Windows 路径 `C:\tmp\a.apk` 必须原样到达 adb |
 ---
 
 ## 16. 已知缺口与后续工作

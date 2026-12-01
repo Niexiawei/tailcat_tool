@@ -100,6 +100,29 @@ func TestLineRowsCountsCellsNotCharacters(t *testing.T) {
 	}
 }
 
+func TestADBConsoleRepaintsAWrappedContinuedRow(t *testing.T) {
+	console := newLineConsole("", nil)
+	console.cols = func() int { return 20 }
+	drainLines(t, console)
+	typed(console, "shell ls\r") // the history entry
+
+	// A continued row that wrapped takes several rows of the screen. Recalling
+	// over it must clear all of them, exactly as a wrapped command does.
+	row := `shell cat /sdcard/DCIM/Camera/a-very-long-file-name-that-wraps.txt \`
+	rows := lineRows(row, 20)
+	if rows < 3 {
+		t.Fatalf("the row takes %d rows, too few to wrap", rows)
+	}
+	typed(console, row+"\r")
+	drainLines(t, console)
+
+	typed(console, "\x1b[A")
+	out := drainLines(t, console)
+	if got := strings.Count(out, "\x1b[K"); got != rows+1 {
+		t.Fatalf("cleared %d rows, want %d (the wrapped row and its prompt): %q", got, rows+1, out)
+	}
+}
+
 // The bug the Chinese names caused: recalling over a command that wrapped
 // because of them left its rows behind.
 func TestADBConsoleRepaintsAWrappedChineseLine(t *testing.T) {

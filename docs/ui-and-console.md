@@ -225,7 +225,7 @@ ui.Column(c).Fill().Padding(sidebar.HeaderHeight(c), Space(2), 0, Space(2)).Chil
 控制台上方那行灰字由 `consoleHint` 按模式与连接状态给出，是用户在页面上唯一能看到的「这个控制台能干什么」：
 
 - 设备 Shell，已连接：`已连接 <serial> · 命令直接在该设备的 shell 中执行 · 比面板宽的命令会被设备端左右滚动`；
-- ADB 命令，已连接：`已连接 <serial> · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）· ↑/↓ 翻历史命令 · clear 清屏`；
+- ADB 命令，已连接：`已连接 <serial> · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）· 行尾的 \ 表示下一行接着写 · ↑/↓ 翻历史命令 · clear 清屏`；
 - 未连接：`设备未连接 · 可在此查看提示，输入的命令不会执行`。
 
 它和终端在**同一次绘制**里（`consoleView` 先画 `consoleHeader`、再画终端），所以终端库加载失败时这行提示仍在，下面才是「终端不可用：…」。
@@ -292,19 +292,25 @@ view.OnUnmount(func() { vm.unmountedConsole(device, mode) })
 
 **结论：设备 Shell 就用 `adb -s <serial> shell` 原样启动**，行编辑器、历史、补全、行内光标都归设备端；比面板宽的命令由它自己左右滚动，那是 `mksh` 的行为，不是我们的 bug。提示行因此只说明「比面板宽的命令会被设备端左右滚动」，不再承诺折行。
 
-### 5.6 「ADB 命令」自己的行编辑：历史、重画、`clear`
+### 5.6 「ADB 命令」自己的行编辑：续行、粘贴、引号、历史、重画、`clear`
 
-那个控制台**不是真终端**：`lineConsole` 每行执行一次 `adb shell <args>`，设备端没有会话，所以既没有可翻的历史，也没有能接管 `clear` 的 shell。这三件事因此都在 `internal/app/terminal.go` 里。
+那个控制台**不是真终端**：`lineConsole` 每行执行一次 `adb <args>`，设备端没有会话，所以既没有可翻的历史，也没有能接管 `clear` 的 shell。这些事因此都在 `internal/app/terminal.go` 里（一行的解析在 `internal/app/consoleargs.go`）。
 
-**历史（↑/↓）**：解析 `\x1b[A` / `\x1b[B`。`history` 记住输入过的行（连续重复不记，上限 200 条），`cursor` 是当前显示的那一条，`cursor == len(history)` 表示用户正在打的那一行；翻走之前把这一行存进 `draft`，翻回最新时还原。翻到两端不再发任何字节。
+**续行（`\`）**：行尾的 `\` 表示下一行接着写。续行时那一行**不执行、也不进历史**，提示符换成 `> `。判据是行尾**奇数个**反斜杠（`\\` 是一个字面反斜杠，那一行照常执行，见 `continuesLine`）。拼法就是 shell 的：`\` 与它后面的换行一起删掉——粘贴的 `… events' \` 后面本来就有一个空格，所以拼出来仍是一个空格；换行不换成空格（`foo\` + `bar` 必须拼成 `foobar` 而不是 `foo bar`）。一块多行输入因此可以是**一条**命令，这正是「粘一条 `curl` 带十来个 `--header`」的用法：原来它按行跑成十来条 `adb.exe: unknown command`。
 
-**重画**：控制台自己画这一行，回放就得自己擦。`repaint(from, text)` **按「旧行」和「新行」里大的那个算行数**——一条折成五行的命令换成一行时，只按新行算就只擦掉最后一行，前面四行留在屏上。顺序是 `\r` 回行首 → 按旧行数上移 → 逐行 `\x1b[K` 清空 → 回到第一行 → 打 `$ ` + 命令；宽度取自 `terminal.Size()`（`lineConsole.cols`）。
+**粘贴**：整块文本里的每个换行只算**一次**回车——`\r` 后面紧跟的 `\n` 丢掉，否则每条命令后还会多跑一条空命令（屏幕上一串空 `$`）。以 `\` 结尾的行拼进上一条，其余行照旧一行一条。终端没开 bracketed paste（我们从没开过 mode 2004），所以粘贴就是裸文本，不存在 `\x1b[200~` 包裹。
+
+**`shell` 之后原样交给设备**：`shell` 是唯一设备端还会再解析一遍的子命令，因此它后面**整段原文作为**一个参数交给 adb（`adb -s X shell "curl --header 'DNT: 1' …"`）：引号里的空格、通配符、重定向都归设备端 shell 解释，与本应用无关。这与 `internal/core` 里既有写法一致（`Args: []string{"-s", serial, "shell", script}`）。其余子命令（`pull` / `push` / `install` …）是 adb 自己的 argv，由 `consoleCommand` 按引号切词：`'…'` 与 `"…"` 内部全字面、引号可以出现在词中间、空引号是一个空参数、**反斜杠不是转义符**（Windows 路径 `C:\tmp\a.apk` 原样保留）。引号没闭合时不执行，行内提示 `引号没有闭合：'`。首词不是 adb 子命令（`core.IsADBSubcommand` 的白名单）时仍然执行——不猜，打错的 `pul …` 不该跑到设备上去——失败后补一行 `提示：设备上的命令要写在 shell 后面，例如 shell curl https://example.com`。
+
+**历史（↑/↓）**：解析 `\x1b[A` / `\x1b[B`。`history` 记住输入过的**逻辑命令**（续行拼好的那一行；连续重复不记，上限 200 条），`cursor` 是当前显示的那一条，`cursor == len(history)` 表示用户正在打的那一行；翻走之前把这一行（续行块拼好的整条）存进 `draft`，翻回最新时还原。翻到两端不再发任何字节。
+
+**重画**：控制台自己画这几行，回放就得自己擦。`repaint(block, fromText, text)` **按「已完成的续行块 + 当前行」和「新行」里大的那个算行数**——一条折成五行的命令换成一行时，只按新行算就只擦掉最后一行，前面四行留在屏上；续行块同理（`promptAt(i)` 给第 0 行 `$ `、其余 `> `）。顺序是 `\r` 回行首 → 按旧状态最后一行上移 → 再按块上移 → 逐行 `\x1b[K` 清空 → 回到第一行 → 打 `$ ` + 命令（历史条目永远是一行）；宽度取自 `terminal.Size()`（`lineConsole.cols`）。
 
 行数按**显示格数**算（`displayCells`）：East Asian Wide 与全角字符两格，组合附加符与格式字符零格，其余一格。按字符数算会把一条中文路径的行数少算一半，翻历史时留下残影。它覆盖的是常用的宽字符区间，不查完整的 East Asian Width 表。
 
 **`clear`**：整行是 `clear` 或 `cls` 时由控制台自己清屏（`clearScreen`：`\x1b[3J\x1b[2J\x1b[H` + 提示符，连滚屏一起清）。没有 shell 可以把 `clear` 交出去，而用户敲它想要的正是清屏；`shell clear` 这种真正的 adb 子命令不受影响。
 
-`TestADBConsoleRepaintsTheWholeWrappedLine`、`TestADBConsoleRepaintsAWrappedChineseLine`、`TestLineRowsCountsCellsNotCharacters`、`TestADBConsoleClearsItsScreen` 各钉一条。
+`TestADBConsoleRepaintsTheWholeWrappedLine`、`TestADBConsoleRepaintsAWrappedChineseLine`、`TestADBConsoleRepaintsAWrappedContinuedRow`、`TestLineRowsCountsCellsNotCharacters`、`TestADBConsoleClearsItsScreen` 各钉一条；续行与粘贴是 `TestADBConsoleJoinsABackslashContinuedCommand`、`TestADBConsoleRunsAPastedMultiLineCommandOnce`、`TestADBConsoleTreatsCRLFAsOneEnter`、`TestADBConsoleRunsALineEndingInALiteralBackslash`；历史与重画是 `TestADBConsoleErasesTheContinuedRowsWhenRecalling`、`TestADBConsoleKeepsTheContinuedTextAsTheDraft`、`TestADBConsoleCancelDropsTheContinuedRows`；一行到 argv 是 `TestConsoleCommandSendsTheRestOfAShellLineVerbatim`、`TestSplitConsoleArgsKeepsSpacesInsideQuotes`、`TestSplitConsoleArgsKeepsBackslashesInAPath`。
 
 ## 6. 提示与错误
 
@@ -477,7 +483,11 @@ type Problem struct { Kind ProblemKind; Title, Detail, Path string; Continue boo
 | `mygo.RunOnMain` 请求重绘 | 命令协程被主线程卡住 | `Window.Invalidate()` |
 | 终端 `Write` 里再取同一把锁 | 自锁（敲字无反应） | 锁内只改状态，锁外 `push` |
 | 想让长命令折行，就去关设备端的行编辑器 | 折行有了，历史、Tab 补全、行内光标一起没了；应用再补一套历史（网格抓提示符 + `\x15` 注入）实测更差，最后整段退回 | 设备 Shell 原样 `adb shell`，行编辑归设备端（§5.5）；只有**没有 shell** 的「ADB 命令」才由 `lineConsole` 自己实现行编辑（§5.6） |
-| `lineConsole` 重画只按新命令算行数 | 一条折成五行的历史命令换成一行，屏上留下四行残影 | 按「旧行」和「新行」里大的那个算（`repaint(from, text)`） |
+| `lineConsole` 重画只按新命令算行数 | 一条折成五行的历史命令换成一行，屏上留下四行残影 | 按「已完成的续行块 + 当前行」和「新行」里大的那个算（`repaint(block, fromText, text)`） |
+| 把回车当成「一行就是一条命令」 | 粘贴 `\` 拼接的多行命令，逐行报 `unknown command` | 行尾奇数个 `\` 是续行：不执行、不入历史、提示符换 `> `（§5.6） |
+| `\r\n` 当两次回车 | 每条命令后多跑一条空命令，屏幕一串空 `$` | `\r` 后面紧跟的 `\n` 丢掉 |
+| 用 `strings.Fields` 切控制台输入 | `--header 'DNT: 1'` 被拆成三个参数，引号在设备端全没了；`shell` 之后的命令还被 adb 用空格拼回去 | `shell` 之后整段原文一个参数（`consoleCommand`），其余子命令用 `splitConsoleArgs` |
+| 把控制台当 shell，给参数加转义 | `push C:\tmp\a.apk` 里的反斜杠被吃掉 | 反斜杠只在**行尾**表示续行，其余地方是普通字符（§5.6） |
 | 行数用字符数估算 | 中文路径实际占两格一个字符，行数少算一半，翻历史照样留残影 | 用显示格数（`displayCells`：宽字符两格、组合附加符零格） |
 | 用真终端写视图测试 | CI 需要下载 libghostty-vt | 视图测试里不打开终端页，或把 `newTerminal` 换掉 |
 
@@ -536,7 +546,9 @@ TAILCAT_SHOT_DIR=/tmp/shots go test ./internal/app -run TestScreenshots -v
 | Logcat 页（设备选择、筛选、表格、暂停/跟随、清空、导出、流的生命周期） | `internal/app/logcat.go` |
 | logcat 拆行、解析、环形缓冲、过滤（纯逻辑，不启进程） | `internal/core/logcat.go` |
 | logcat 流的启动与按设备登记（`StartLogcat` / `StopLogcat`） | `internal/core/manager_logcat.go` |
-| 内嵌终端、`lineConsole` | `internal/app/terminal.go` |
+| 内嵌终端、`lineConsole`（续行、重画、历史、`clear`） | `internal/app/terminal.go` |
+| 控制台一行的解析（`splitConsoleArgs` / `consoleCommand`，`shell` 之后原文一个参数） | `internal/app/consoleargs.go` |
+| adb 子命令白名单（`IsADBSubcommand`，首词不像子命令时给 `shell` 提示） | `internal/core/adbcli.go` |
 | 表单（连接方式单选、中继分段与「预设 + 历史」合并选择；选中预设后来源框锁定，选「自定义」解锁为多行输入） | `internal/app/editor.go` |
 | 上传/下载弹窗（表单 / 选择设备路径 / 进度） | `internal/app/transfer.go` |
 | 进度块（`batchSnapshot` / `progressBlock`） | `internal/app/taskprogress.go` |
