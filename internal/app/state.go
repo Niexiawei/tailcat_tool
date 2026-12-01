@@ -192,11 +192,6 @@ type ViewModel struct {
 	// consoleID: both modes of a device are kept at once, so switching between
 	// them does not throw away a typed line or the scrollback.
 	consoles map[string]*consoleHost
-	// shellHistories holds what each device's shell was told. A console is
-	// dropped when the user leaves the terminal tab (or a mode changes), and the
-	// history must outlive it: losing the commands on a tab switch is exactly
-	// what a shell's history is for.
-	shellHistories map[uuid.UUID]*shellHistory
 	// logFilters holds one log view per device, for the device page's tab.
 	logFilters map[uuid.UUID]*logFilter
 	// resources holds the resource page's state per device.
