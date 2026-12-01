@@ -144,7 +144,7 @@ func (h *consoleHost) exited() bool {
 func (vm *ViewModel) consoleHint(session core.Session) string {
 	if session.State == core.StateOnline && session.Serial != "" {
 		if vm.ConsoleTab == ConsoleADB {
-			return "已连接 " + session.Serial + " · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）· ↑/↓ 翻历史命令 · clear 清屏"
+			return "已连接 " + session.Serial + " · 输入 adb 子命令，如 pull /sdcard/a.mp4 .（不用写 adb 与 -s）· 行尾的 \\ 表示下一行接着写 · ↑/↓ 翻历史命令 · clear 清屏"
 		}
 		return "已连接 " + session.Serial + " · 命令直接在该设备的 shell 中执行 · 比面板宽的命令会被设备端左右滚动"
 	}
@@ -172,7 +172,7 @@ func (vm *ViewModel) newConsole(profile core.Profile, session core.Session) (*co
 		}
 	}
 	if vm.ConsoleTab == ConsoleADB {
-		lines := newLineConsole("adb 命令 · 例如 shell ls /sdcard、pull /sdcard/a.mp4 .", nil)
+		lines := newLineConsole("adb 命令 · 例如 shell ls /sdcard、pull /sdcard/a.mp4 . · 设备上的命令以 shell 开头", nil)
 		// The command runs off the input path: a pull takes seconds, and
 		// the console must keep echoing while it does.
 		lines.onLine = func(line string) { go vm.runADBLine(profile, session, lines, line) }
@@ -216,7 +216,12 @@ func (vm *ViewModel) runADBLine(profile core.Profile, session core.Session, line
 		lines.clearScreen()
 		return
 	}
-	args := strings.Fields(line)
+	args, err := consoleCommand(line)
+	if err != nil {
+		lines.push("\r\n" + err.Error() + "\r\n")
+		lines.prompt()
+		return
+	}
 	if len(args) == 0 {
 		lines.prompt()
 		return
@@ -229,6 +234,9 @@ func (vm *ViewModel) runADBLine(profile core.Profile, session core.Session, line
 	output, err := vm.Manager.RunADB(context.Background(), profile.ID, args, 2*time.Minute)
 	if err != nil {
 		lines.push("\r\n" + err.Error() + "\r\n")
+		if !core.IsADBSubcommand(args[0]) {
+			lines.push(shellHint + "\r\n")
+		}
 		lines.prompt()
 		vm.Fail(err)
 		return
@@ -351,6 +359,10 @@ type lineConsole struct {
 // linePrompt is what the console prints before the line, in one place so a
 // repaint reproduces it.
 const linePrompt = "$ "
+
+// shellHint follows a command adb did not recognise: the user almost always
+// meant to run it on the device.
+const shellHint = "提示：设备上的命令要写在 shell 后面，例如 shell curl https://example.com"
 
 // continuationPrompt stands in for linePrompt while a command continues on the
 // next row: the user ended the row with a backslash.
