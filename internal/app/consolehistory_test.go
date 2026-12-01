@@ -196,6 +196,80 @@ func TestADBConsoleRunsALineWithATrailingSpace(t *testing.T) {
 	}
 }
 
+func TestADBConsoleRecallsAContinuedCommandAsOneLine(t *testing.T) {
+	console := newLineConsole("", nil)
+	console.cols = func() int { return 80 }
+	drainLines(t, console)
+
+	typed(console, `shell curl https://example.com \`+"\r")
+	typed(console, `--header 'DNT: 1'`+"\r")
+	drainLines(t, console)
+	typed(console, "\x1b[A")
+
+	want := `shell curl https://example.com --header 'DNT: 1'`
+	if got := console.Line(); got != want {
+		t.Fatalf("Up = %q, want the joined command", got)
+	}
+}
+
+func TestADBConsoleErasesTheContinuedRowsWhenRecalling(t *testing.T) {
+	console := newLineConsole("", nil)
+	console.cols = func() int { return 80 }
+	drainLines(t, console)
+	typed(console, "shell ls\r") // the history entry
+	typed(console, `shell curl https://example.com \`+"\r")
+	typed(console, `--header 'DNT: 1' \`+"\r")
+	drainLines(t, console)
+
+	typed(console, "\x1b[A")
+	out := drainLines(t, console)
+	// Two block rows plus the row the prompt sits on: all three are cleared,
+	// then the entry is drawn on one.
+	if got := strings.Count(out, "\x1b[K"); got != 3 {
+		t.Fatalf("cleared %d rows, want 3 (two continued rows and the prompt): %q", got, out)
+	}
+	if !strings.Contains(out, "\r$ shell ls") {
+		t.Fatalf("out = %q, want the history entry redrawn", out)
+	}
+	if strings.Contains(out, "$ shell curl") {
+		t.Fatalf("out = %q, want the continued block gone", out)
+	}
+}
+
+func TestADBConsoleKeepsTheContinuedTextAsTheDraft(t *testing.T) {
+	console := newLineConsole("", nil)
+	drainLines(t, console)
+	typed(console, "shell ls\r")
+	typed(console, `shell curl \`+"\r")
+	typed(console, "half")
+	drainLines(t, console)
+
+	typed(console, "\x1b[A")
+	if got := console.Line(); got != "shell ls" {
+		t.Fatalf("Up = %q, want the previous command", got)
+	}
+	typed(console, "\x1b[B")
+	if got := console.Line(); got != "shell curl half" {
+		t.Fatalf("Down = %q, want the continued text back, as one line", got)
+	}
+}
+
+func TestADBConsoleCancelDropsTheContinuedRows(t *testing.T) {
+	var ran []string
+	console := newLineConsole("", func(line string) { ran = append(ran, line) })
+	drainLines(t, console)
+
+	typed(console, `shell curl \`+"\r")
+	typed(console, "\x03") // Ctrl-C
+	if out := drainLines(t, console); !strings.Contains(out, "^C") {
+		t.Fatalf("out = %q, want the cancel echoed", out)
+	}
+	typed(console, "shell ls\r")
+	if len(ran) != 1 || ran[0] != "shell ls" {
+		t.Fatalf("ran = %v, want the abandoned rows not joined into the next command", ran)
+	}
+}
+
 func TestTheADBConsoleHintNamesTheHistory(t *testing.T) {
 	vm := newTestViewModel(t)
 	vm.ConsoleTab = ConsoleADB

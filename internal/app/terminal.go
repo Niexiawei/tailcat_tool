@@ -551,10 +551,14 @@ func (s *lineConsole) recall(delta int) {
 		return
 	}
 	if s.cursor == len(s.history) {
-		s.draft = string(s.line)
+		// Walking away from the line being typed keeps the whole command, the
+		// finished rows included, so coming back puts all of it on one row.
+		s.draft = s.composedLocked()
 	}
 	s.cursor = next
+	block := append([]string(nil), s.pending...)
 	from := string(s.line)
+	s.pending = nil
 	if next == len(s.history) {
 		s.line = []byte(s.draft)
 	} else {
@@ -562,25 +566,37 @@ func (s *lineConsole) recall(delta int) {
 	}
 	text := string(s.line)
 	s.mu.Unlock()
-	s.repaint(from, text)
+	s.repaint(block, from, text)
 }
 
-// repaint replaces the prompt line with the text, erasing every row the old line
-// took: the console owns this line, so recalling a short command over a long one
-// that wrapped must not leave that one's tail behind.
-func (s *lineConsole) repaint(from, text string) {
+// repaint replaces whatever the console draws for a command — the finished rows
+// of a continued command plus the row being typed — with one row holding text.
+// The console owns those rows, so recalling over a command that wrapped, or over
+// one that continued onto several rows, must erase every one of them. What is
+// drawn afterwards is always a single row: a history entry is one command.
+func (s *lineConsole) repaint(block []string, fromText, text string) {
 	width := 80
 	if s.cols != nil {
 		if cols := s.cols(); cols > 1 {
 			width = cols
 		}
 	}
-	before, after := lineRows(from, width), lineRows(text, width)
-	rows := max(before, after)
+	// Rows the old state took: each finished row of a continued command, then the
+	// row being typed under the last of its prompts.
+	lastPrompt, above := linePrompt, 0
+	for i, row := range block {
+		above += lineRowsWith(promptAt(i), row, width)
+		lastPrompt = continuationPrompt
+	}
+	last := lineRowsWith(lastPrompt, fromText, width)
+	rows := max(above+last, lineRowsWith(linePrompt, text, width))
 	var b strings.Builder
 	b.WriteString("\r")
-	if before > 1 {
-		fmt.Fprintf(&b, "\x1b[%dA", before-1)
+	if last > 1 {
+		fmt.Fprintf(&b, "\x1b[%dA", last-1)
+	}
+	if above > 0 {
+		fmt.Fprintf(&b, "\x1b[%dA", above)
 	}
 	for i := range rows {
 		b.WriteString("\x1b[K")
@@ -591,7 +607,8 @@ func (s *lineConsole) repaint(from, text string) {
 	if rows > 1 {
 		fmt.Fprintf(&b, "\r\x1b[%dA", rows-1)
 	}
-	b.WriteString("\r" + linePrompt + text)
+	b.WriteString("\r")
+	b.WriteString(linePrompt + text)
 	s.push(b.String())
 }
 
@@ -599,7 +616,22 @@ func (s *lineConsole) repaint(from, text string) {
 // take. Cells, not characters: a path of Chinese names takes two columns a
 // character, and counting it as one left a row of the old command behind.
 func lineRows(text string, width int) int {
-	return (displayCells(linePrompt) + displayCells(text) + width - 1) / width
+	return lineRowsWith(linePrompt, text, width)
+}
+
+// lineRowsWith is lineRows for any prompt: a continued row starts with `> `
+// instead of `$ `.
+func lineRowsWith(prompt, text string, width int) int {
+	return (displayCells(prompt) + displayCells(text) + width - 1) / width
+}
+
+// promptAt is the prompt before row i of a continued command: the first row
+// starts it, the ones after continue it.
+func promptAt(i int) string {
+	if i == 0 {
+		return linePrompt
+	}
+	return continuationPrompt
 }
 
 // displayCells is how many columns text takes in a grid of one cell a column:
