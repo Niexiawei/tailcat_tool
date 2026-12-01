@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
+	"unicode"
 
 	"github.com/Niexiawei/tailcat-tool/internal/core"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -524,10 +524,52 @@ func (s *lineConsole) repaint(from, text string) {
 }
 
 // lineRows is how many rows of a pane width columns wide the prompt and text
-// take. It counts characters, not cells: a command of double-width ones can
-// leave a row of itself behind.
+// take. Cells, not characters: a path of Chinese names takes two columns a
+// character, and counting it as one left a row of the old command behind.
 func lineRows(text string, width int) int {
-	return (utf8.RuneCountInString(linePrompt) + utf8.RuneCountInString(text) + width - 1) / width
+	return (displayCells(linePrompt) + displayCells(text) + width - 1) / width
+}
+
+// displayCells is how many columns text takes in a grid of one cell a column:
+// two for a wide character, none for a combining mark, one for anything else.
+// It is an estimate of what the terminal drew, near enough to erase a line.
+func displayCells(text string) int {
+	cells := 0
+	for _, r := range text {
+		switch {
+		case r == 0, unicode.Is(unicode.Mn, r), unicode.Is(unicode.Me, r), unicode.Is(unicode.Cf, r):
+			// A combining mark or a format character takes no column of its own.
+		case isWide(r):
+			cells += 2
+		default:
+			cells++
+		}
+	}
+	return cells
+}
+
+// isWide reports whether r takes two columns: the East Asian Wide and Fullwidth
+// ranges, which hold the CJK ideographs, kana and hangul of a file name, the
+// fullwidth forms, and the emoji a terminal draws wide.
+func isWide(r rune) bool {
+	switch {
+	case r >= 0x1100 && r <= 0x115F, // Hangul Jamo
+		r >= 0x2E80 && r <= 0x303E, // CJK radicals and symbols
+		r >= 0x3041 && r <= 0x33FF, // kana, CJK compatibility
+		r >= 0x3400 && r <= 0x4DBF, // CJK Extension A
+		r >= 0x4E00 && r <= 0x9FFF, // CJK Unified Ideographs
+		r >= 0xA000 && r <= 0xA4CF, // Yi
+		r >= 0xAC00 && r <= 0xD7A3, // Hangul syllables
+		r >= 0xF900 && r <= 0xFAFF, // CJK compatibility ideographs
+		r >= 0xFE30 && r <= 0xFE6F, // CJK compatibility forms
+		r >= 0xFF00 && r <= 0xFF60, // fullwidth forms
+		r >= 0xFFE0 && r <= 0xFFE6,
+		r >= 0x1F300 && r <= 0x1F64F, // emoji
+		r >= 0x1F900 && r <= 0x1F9FF,
+		r >= 0x20000 && r <= 0x3FFFD: // CJK Extensions B and beyond
+		return true
+	}
+	return false
 }
 
 // backspace drops the last byte, reporting whether anything was removed.
